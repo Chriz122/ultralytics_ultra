@@ -28,6 +28,9 @@ from .wtconv.wtconv2d import WTConv2d
 __all__ = (
     "MP",
     "SP",
+    "v10_Attention",
+    "BNContrastiveHead",
+    "Bottleneck",
     "RTMBlock",
     "CSPNeXtBlock",
     "BottleneckCSP",
@@ -35,7 +38,6 @@ __all__ = (
     "BottleneckCSPA", 
     "BottleneckCSPB", 
     "BottleneckCSPC",
-    "v10_Attention",
     "SPPCSP",
     "SPPCSPC",
     "SPPFCSPC",
@@ -186,11 +188,7 @@ __all__ = (
     "SPP",
     "SPPELAN",
     "SPPF",
-    "AConv",
     "ADown",
-    "Attention",
-    "BNContrastiveHead",
-    "Bottleneck",
     "C2f",
     "C2fAttn",
     "C2fCIB",
@@ -214,6 +212,11 @@ __all__ = (
     "TorchVision",
 )
 
+# Defined separately to keep the upstream block implementation intact while preserving historical pickle paths.
+from .dynamic_moe import DyC2f, DyMoEBlock, DynamicExpert, MoEGate
+
+__all__ += ("DynamicExpert", "MoEGate", "DyMoEBlock", "DyC2f")
+
 
 class MP(nn.Module):
     def __init__(self, k=2):
@@ -236,7 +239,7 @@ class SP(nn.Module):
 class DFL(nn.Module):
     """Integral module of Distribution Focal Loss (DFL).
 
-    Proposed in Generalized Focal Loss https://ieeexplore.ieee.org/document/9792391
+    Proposed in Generalized Focal Loss https://arxiv.org/abs/2006.04388
     """
 
     def __init__(self, c1: int = 16):
@@ -484,8 +487,8 @@ class C2(nn.Module):
         """Forward pass through the CSP bottleneck with 2 convolutions."""
         a, b = self.cv1(x).chunk(2, 1)
         return self.cv2(torch.cat((self.m(a), b), 1))
-
-
+    
+    
 class StripModule(nn.Module):
     def __init__(self, dim, k1, k2):
         super().__init__()
@@ -673,7 +676,7 @@ class RepC3(nn.Module):
     """Rep C3."""
 
     def __init__(self, c1: int, c2: int, n: int = 3, e: float = 1.0):
-        """Initialize CSP Bottleneck with a single convolution.
+        """Initialize RepC3 module with RepConv blocks.
 
         Args:
             c1 (int): Input channels.
@@ -755,7 +758,7 @@ class GhostBottleneck(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Apply skip connection and concatenation to input tensor."""
+        """Apply skip connection and addition to input tensor."""
         return self.conv(x) + self.shortcut(x)
 
 
@@ -829,7 +832,7 @@ class BottleneckCSP(nn.Module):
         self.m = nn.Sequential(*(Bottleneck(c_, c_, shortcut, g, e=1.0) for _ in range(n)))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Apply CSP bottleneck with 3 convolutions."""
+        """Apply CSP bottleneck with 4 convolutions."""
         y1 = self.cv3(self.m(self.cv1(x)))
         y2 = self.cv2(x)
         return self.cv4(self.act(self.bn(torch.cat((y1, y2), 1))))
@@ -1206,7 +1209,7 @@ class BNContrastiveHead(nn.Module):
 
     @staticmethod
     def forward_fuse(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-        """Passes input out unchanged."""
+        """Passes image features through unchanged after fusing."""
         return x
 
     def forward(self, x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
@@ -1264,8 +1267,8 @@ class RepCSP(C3):
         super().__init__(c1, c2, n, shortcut, g, e)
         c_ = int(c2 * e)  # hidden channels
         self.m = nn.Sequential(*(RepBottleneck(c_, c_, shortcut, g, e=1.0) for _ in range(n)))
-
-
+        
+        
 class RepConvN(nn.Module):
     """RepConv is a basic rep-style block, including training and deploy status
     This code is based on https://github.com/DingXiaoH/RepVGG/blob/main/repvgg.py
@@ -1392,8 +1395,8 @@ class RepNCSP(nn.Module):
 
     def forward(self, x):
         return self.cv3(torch.cat((self.m(self.cv1(x)), self.cv2(x)), 1))
-    
-    
+
+
 class RepNCSPELAN4(nn.Module):
     # csp-elan
     def __init__(self, c1, c2, c3, c4, c5=1):  # ch_in, ch_out, number, shortcut, groups, expansion
@@ -1487,14 +1490,19 @@ class ELAN1(nn.Module):
 class ADown(nn.Module):
     """ADown."""
 
-    def __init__(self, c1, c2):
-        """Initializes ADown module with convolution layers to downsample input from channels c1 to c2."""
+    def __init__(self, c1: int, c2: int):
+        """Initialize ADown module.
+
+        Args:
+            c1 (int): Input channels.
+            c2 (int): Output channels.
+        """
         super().__init__()
         self.c = c2 // 2
         self.cv1 = Conv(c1 // 2, self.c, 3, 2, 1)
         self.cv2 = Conv(c1 // 2, self.c, 1, 1, 0)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through ADown layer."""
         x = torch.nn.functional.avg_pool2d(x, 2, 1, 0, False, True)
         x1, x2 = x.chunk(2, 1)
@@ -1507,8 +1515,15 @@ class ADown(nn.Module):
 class SPPELAN(nn.Module):
     """SPP-ELAN."""
 
-    def __init__(self, c1, c2, c3, k=5):
-        """Initializes SPP-ELAN block with convolution and max pooling layers for spatial pyramid pooling."""
+    def __init__(self, c1: int, c2: int, c3: int, k: int = 5):
+        """Initialize SPP-ELAN block.
+
+        Args:
+            c1 (int): Input channels.
+            c2 (int): Output channels.
+            c3 (int): Intermediate channels.
+            k (int): Kernel size for max pooling.
+        """
         super().__init__()
         self.c = c3
         self.cv1 = Conv(c1, c3, 1, 1)
@@ -1517,7 +1532,7 @@ class SPPELAN(nn.Module):
         self.cv4 = nn.MaxPool2d(kernel_size=k, stride=1, padding=k // 2)
         self.cv5 = Conv(4 * c3, c2, 1, 1)
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through SPPELAN layer."""
         y = [self.cv1(x)]
         y.extend(m(y[-1]) for m in [self.cv2, self.cv3, self.cv4])
@@ -1574,10 +1589,10 @@ class CBFuse(nn.Module):
 
 
 class C3f(nn.Module):
-    """Faster Implementation of CSP Bottleneck with 2 convolutions."""
+    """Faster Implementation of CSP Bottleneck with 3 convolutions."""
 
     def __init__(self, c1: int, c2: int, n: int = 1, shortcut: bool = False, g: int = 1, e: float = 0.5):
-        """Initialize CSP bottleneck layer with two convolutions.
+        """Initialize CSP bottleneck layer with three convolutions.
 
         Args:
             c1 (int): Input channels.
@@ -1663,7 +1678,7 @@ class C3k(C3):
 
 
 class RepVGGDW(torch.nn.Module):
-    """RepVGGDW is a class that represents a depth wise separable convolutional block in RepVGG architecture."""
+    """RepVGGDW is a class that represents a depth-wise convolutional block in RepVGG architecture."""
 
     def __init__(self, ed: int) -> None:
         """Initialize RepVGGDW module.
@@ -1684,18 +1699,18 @@ class RepVGGDW(torch.nn.Module):
             x (torch.Tensor): Input tensor.
 
         Returns:
-            (torch.Tensor): Output tensor after applying the depth wise separable convolution.
+            (torch.Tensor): Output tensor after applying the depth-wise convolution.
         """
         return self.act(self.conv(x) + self.conv1(x))
 
     def forward_fuse(self, x: torch.Tensor) -> torch.Tensor:
-        """Perform a forward pass of the RepVGGDW block without fusing the convolutions.
+        """Perform a forward pass of the fused RepVGGDW block.
 
         Args:
             x (torch.Tensor): Input tensor.
 
         Returns:
-            (torch.Tensor): Output tensor after applying the depth wise separable convolution.
+            (torch.Tensor): Output tensor after applying the depth-wise convolution.
         """
         return self.act(self.conv(x))
 
@@ -1856,7 +1871,7 @@ class v10_Attention(nn.Module):
             [self.key_dim, self.key_dim, self.head_dim], dim=2
         )
 
-        attn = (q.transpose(-2, -1) @ k) * self.scale
+        attn = (q * self.scale).transpose(-2, -1) @ k
         attn = attn.softmax(dim=-1)
         x = (v @ attn.transpose(-2, -1)).view(B, C, H, W) + self.pe(v.reshape(B, C, H, W))
         x = self.proj(x)
@@ -1922,7 +1937,7 @@ class PSA(nn.Module):
     Attributes:
         c (int): Number of hidden channels after applying the initial convolution.
         cv1 (Conv): 1x1 convolution layer to reduce the number of input channels to 2*c.
-        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c.
+        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c1.
         attn (Attention): Attention module for position-sensitive attention.
         ffn (nn.Sequential): Feed-forward network for further processing.
 
@@ -1977,7 +1992,7 @@ class C2PSA(nn.Module):
     Attributes:
         c (int): Number of hidden channels.
         cv1 (Conv): 1x1 convolution layer to reduce the number of input channels to 2*c.
-        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c.
+        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c1.
         m (nn.Sequential): Sequential container of PSABlock modules for attention and feed-forward operations.
 
     Methods:
@@ -2032,8 +2047,8 @@ class C2fPSA(C2f):
     Attributes:
         c (int): Number of hidden channels.
         cv1 (Conv): 1x1 convolution layer to reduce the number of input channels to 2*c.
-        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c.
-        m (nn.ModuleList): List of PSA blocks for feature extraction.
+        cv2 (Conv): 1x1 convolution layer to reduce the number of output channels to c2.
+        m (nn.ModuleList): List of PSABlock modules for feature extraction.
 
     Methods:
         forward: Performs a forward pass through the C2fPSA module.
@@ -2041,7 +2056,7 @@ class C2fPSA(C2f):
 
     Examples:
         >>> import torch
-        >>> from ultralytics.models.common import C2fPSA
+        >>> from ultralytics.nn.modules.block import C2fPSA
         >>> model = C2fPSA(c1=64, c2=64, n=3, e=0.5)
         >>> x = torch.randn(1, 64, 128, 128)
         >>> output = model(x)
@@ -2059,7 +2074,7 @@ class C2fPSA(C2f):
         """
         assert c1 == c2
         super().__init__(c1, c2, n=n, e=e)
-        self.m = nn.ModuleList(PSABlock(self.c, attn_ratio=0.5, num_heads=self.c // 64) for _ in range(n))
+        self.m = nn.ModuleList(PSABlock(self.c, attn_ratio=0.5, num_heads=max(self.c // 64, 1)) for _ in range(n))
 
 
 class SCDown(nn.Module):
@@ -2077,7 +2092,7 @@ class SCDown(nn.Module):
 
     Examples:
         >>> import torch
-        >>> from ultralytics import SCDown
+        >>> from ultralytics.nn.modules.block import SCDown
         >>> model = SCDown(c1=64, c2=128, k=3, s=2)
         >>> x = torch.randn(1, 64, 128, 128)
         >>> y = model(x)
@@ -2171,8 +2186,8 @@ class TorchVision(nn.Module):
         else:
             y = self.m(x)
         return y
-
-
+    
+    
 import logging
 logger = logging.getLogger(__name__)
 
@@ -3430,8 +3445,6 @@ class A2C2f_5_RoPEMixed_AttnRes(nn.Module):
         # 殘差與併發分支整合
         if self.gamma is not None:
             return x + (self.gamma.view(1, -1, 1, 1) * self.cv2(torch.cat(y, 1))).to(x.dtype)
-        
-        return self.cv2(torch.cat(y, 1))
 
 
 class SwiGLUFFN(nn.Module):
@@ -3555,7 +3568,7 @@ class Proto26(Proto):
         self.semseg = nn.Sequential(Conv(ch[0], c_, k=3), Conv(c_, c_, k=3), nn.Conv2d(c_, nc, 1))
 
     def forward(self, x: torch.Tensor, return_semantic: bool = True) -> torch.Tensor:
-        """Perform a forward pass through layers using an upsampled input image."""
+        """Perform a forward pass by fusing multi-scale feature maps and generating proto masks."""
         feat = x[0]
         for i, f in enumerate(self.feat_refine):
             up_feat = f(x[i + 1])
@@ -3582,12 +3595,12 @@ class RealNVP(nn.Module):
 
     @staticmethod
     def nets():
-        """Get the scale model in a single invertable mapping."""
+        """Get the scale model in a single invertible mapping."""
         return nn.Sequential(nn.Linear(2, 64), nn.SiLU(), nn.Linear(64, 64), nn.SiLU(), nn.Linear(64, 2), nn.Tanh())
 
     @staticmethod
     def nett():
-        """Get the translation model in a single invertable mapping."""
+        """Get the translation model in a single invertible mapping."""
         return nn.Sequential(nn.Linear(2, 64), nn.SiLU(), nn.Linear(64, 64), nn.SiLU(), nn.Linear(64, 2))
 
     @property
@@ -3607,13 +3620,13 @@ class RealNVP(nn.Module):
         self.init_weights()
 
     def init_weights(self):
-        """Initialization model weights."""
+        """Initialize model weights."""
         for m in self.modules():
             if isinstance(m, nn.Linear):
                 nn.init.xavier_uniform_(m.weight, gain=0.01)
 
     def backward_p(self, x):
-        """Apply mapping form the data space to the latent space and calculate the log determinant of the Jacobian
+        """Apply mapping from the data space to the latent space and calculate the log determinant of the Jacobian
         matrix.
         """
         log_det_jacob, z = x.new_zeros(x.shape[0]), x
@@ -3928,38 +3941,48 @@ class DynamicExpert(nn.Module):
 
 class MoEGate(nn.Module):
     """门控网络 - 动态选择专家"""
-    
+
     def __init__(self, dim: int, num_experts: int = 4, top_k: int = 2):
         super().__init__()
         self.num_experts = num_experts
         self.top_k = top_k
-        
+
         # 轻量级门控
         self.gate = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
             nn.Linear(dim, num_experts)
         )
-        
+
         # 负载平衡损失权重
         self.balance_loss_weight = 0.01
-        
+        self.last_balance_loss: torch.Tensor | None = None
+
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         B = x.shape[0]
-        
+
         # 计算门控分数
         scores = self.gate(x)  # (B, num_experts)
-        
-        # Top-K选择
-        top_k_scores, top_k_indices = torch.topk(scores, self.top_k, dim=1)
-        top_k_scores = F.softmax(top_k_scores, dim=1)
-        
-        # 负载平衡损失 (训练时使用)
+
+        # Top-K selection: softmax first (full distribution), then topk.
+        # Doing topk before softmax biases the probability distribution because
+        # the softmax denominator only sees the top-k logits, not all experts.
+        probs = F.softmax(scores, dim=1)
+        top_k_scores, top_k_indices = torch.topk(probs, self.top_k, dim=1)
+        top_k_scores = top_k_scores / (top_k_scores.sum(dim=1, keepdim=True) + 1e-8)
+
+        # Load-balancing loss (Switch/GShard form, gradient flows via probs).
         if self.training:
-            expert_usage = F.one_hot(top_k_indices, self.num_experts).float().sum(0)
-            load_balance_loss = expert_usage.var()
-            # 可在外部累加到总损失
         
+            from ultralytics.nn.modules.moe.loss import differentiable_balance_loss
+
+            expert_usage = F.one_hot(top_k_indices.reshape(-1), self.num_experts).float().sum(0)
+            self.last_balance_loss = differentiable_balance_loss(
+                probs, expert_usage, self.num_experts, reduce_ddp=True,
+            )
+        else:
+            self.last_balance_loss = None
+
         return top_k_scores, top_k_indices
 
 
@@ -3988,24 +4011,37 @@ class DyMoEBlock(nn.Module):
         
         self.gamma1 = nn.Parameter(1e-4 * torch.ones(dim))
         self.gamma2 = nn.Parameter(1e-4 * torch.ones(dim))
+
+        self.last_aux_loss: torch.Tensor | None = None
+
+    @property
+    def aux_loss(self) -> torch.Tensor:
+        """Return the registered MoE aux loss, or a device-safe zero."""
+        from ultralytics.nn.modules.moe.modules import _registry_get, _zero_aux_loss_like
+
+        loss = _registry_get(self)
+        return loss if isinstance(loss, torch.Tensor) else _zero_aux_loss_like(self)
         
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        B, C, H, W = x.shape
-        
         # 专家选择
-        top_k_scores, top_k_indices = self.gate(x)  # (B, top_k)
-        
-        # 专家计算
-        expert_outputs = torch.stack([expert(x) for expert in self.experts], dim=1)  # (B, num_experts, C, H, W)
-        
-        # 加权聚合
-        selected_experts = torch.gather(
-            expert_outputs, 1, 
-            top_k_indices.view(B, self.top_k, 1, 1, 1).expand(-1, -1, C, H, W)
-        )  # (B, top_k, C, H, W)
-        
-        moe_output = (selected_experts * top_k_scores.view(B, self.top_k, 1, 1, 1)).sum(dim=1)
-        
+        top_k_scores, top_k_indices = self.gate(x)  # (B, top_k)  
+
+        # Sparse expert dispatch — batch by expert index (no per-sample Python loop).
+        from ultralytics.nn.modules.moe.utils import BatchedExpertComputation
+
+        moe_output = BatchedExpertComputation.compute_sparse_experts_batched(
+            x, self.experts, top_k_scores, top_k_indices, self.top_k, self.num_experts,
+        )
+
+        if self.training and self.gate.last_balance_loss is not None:
+            from ultralytics.nn.modules.moe.modules import _registry_set
+
+            aux = self.gate.balance_loss_weight * self.gate.last_balance_loss
+            _registry_set(self, aux)
+            self.last_aux_loss = aux
+        else:
+            self.last_aux_loss = None
+
         # 残差连接
         x = x + self.gamma1.view(1, -1, 1, 1) * moe_output
         x = x + self.gamma2.view(1, -1, 1, 1) * self.mlp(x)

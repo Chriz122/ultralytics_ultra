@@ -18,14 +18,6 @@ Examples:
 """
 
 from .block import (
-    C3k2_Dynamic,
-    C3k2UltraPro,
-    C3k2MA,
-    C3k2MA_Lite,
-    C2f_LSKA,
-    WaveC2f,
-    DyC2f,
-    A3C2f,
     MP,
     SP,
     C1,
@@ -35,12 +27,19 @@ from .block import (
     C3TR,
     CIB,
     DFL,
+    DyC2f,
+    DyMoEBlock,
+    
+    ELAN1,
     PSA,
     SPP,
+    SPPELAN,
     SPPF,
     SPPF_AttnRes_Pyramid,
-    v10_Attention,
+    A2C2f,
+    ADown,
     BNContrastiveHead,
+    v10_Attention,
     Bottleneck,
     CSPNeXtBlock,
     BottleneckCSP,
@@ -56,13 +55,17 @@ from .block import (
     C3Ghost,
     C3k2,
     C3x,
+    CBFuse,
+    CBLinear,
     ContrastiveHead,
     GhostBottleneck,
     HGBlock,
     HGStem,
     ImagePoolingAttn,
+    MaxSigmoidAttnBlock,
     Proto,
     RepC3,
+    RepNCSPELAN4,
     RepVGGDW,
     ResNetLayer,
     SCDown,
@@ -319,6 +322,7 @@ from .transformer import (
     TransformerEncoderLayer,
     TransformerLayer,
 )
+
 from .damoyolo import CSPStage
 from .DySample import DySample
 from .repvit import RepViTBlock
@@ -474,6 +478,7 @@ from .COSNet import cosnet_tiny, cosnet_small, cosnet_base
 from .WTConvNeXt import wtconvnext_tiny, wtconvnext_small, wtconvnext_base, wtconvnext_large, wtconvnext_xlarge
 from .MLLA_backbone import MLLA_Tiny, MLLA_Small, MLLA_Base
 from .PKINet import pkinet_t, pkinet_s, pkinet_b
+from .PKINetv2 import pkinetv2_t, pkinetv2_s, pkinetv2_s_branchsqrt5
 from .GLNet import glnet_stl, glnet_stl_paramslot, glnet_4g, glnet_9g, glnet_16g
 from .RAVLT import RAVLT_T, RAVLT_S, RAVLT_B, RAVLT_L
 from .SLaK import slak_tiny, slak_small, slak_base, slak_large
@@ -511,6 +516,8 @@ from .EfficientMod import efficientMod_xxs, efficientMod_xs, efficientMod_s, eff
 from .RepNeXt import repnext_m0, repnext_m1, repnext_m2, repnext_m3, repnext_m4, repnext_m5, RepDWConvS, RepDWConvM, ConvNorm
 from .RepNeXt_AttnRes import repnext_attnres_m0, repnext_attnres_m1, repnext_attnres_m2, repnext_attnres_m3, repnext_attnres_m4, repnext_attnres_m5
 from .ViTTT import h_vittt_tiny, h_vittt_small, h_vittt_base
+from .ViT5_backbone import vit5_tiny, vit5_small, vit5_base, vit5_large, vit5_xlarge
+from .ViT5_AttnRes_backbone import vit5_attnres_tiny, vit5_attnres_small, vit5_attnres_base, vit5_attnres_large, vit5_attnres_xlarge
 from .CPUBone import cpubone_nano, cpubone_t0, cpubone_s0, cpubone_s1, cpubone_b0, cpubone_b1, cpubone_b15, cpubone_b2, cpubone_b25, cpubone_b3, cpubone_b4, cpubone_b5
 from .CPUBone_AttnRes import cpubone_nano_blockattnres, cpubone_t0_blockattnres, cpubone_s0_blockattnres, cpubone_s1_blockattnres, cpubone_b0_blockattnres, cpubone_b1_blockattnres, cpubone_b15_blockattnres, cpubone_b2_blockattnres, cpubone_b25_blockattnres, cpubone_b3_blockattnres, cpubone_b4_blockattnres, cpubone_b5_blockattnres
 from .CPUBone_FullAttnRes import cpubone_nano_fullattnres, cpubone_t0_fullattnres, cpubone_s0_fullattnres, cpubone_s1_fullattnres, cpubone_b0_fullattnres, cpubone_b1_fullattnres, cpubone_b15_fullattnres, cpubone_b2_fullattnres, cpubone_b25_fullattnres, cpubone_b3_fullattnres, cpubone_b4_fullattnres, cpubone_b5_fullattnres
@@ -570,77 +577,10 @@ from .NS_FPN import LateralConnection
 from .ViT5_block import ViT5Block
 from .TTT import TTTC2f_AttnRes, HybridA2C2f_TTT_AttnRes, HybridA2C2f_TTT, TTTC2f
 from .AttnRes import BlockAttnResMerge, C2f_FullAttnRes
+from .ocean_waste import C3k2_MixStructureBlock, C2PSA_EMA, C2fMarine, CoastSeaStem
 
-from .moe import (
-    OptimizedMOE,
-    OptimizedMOEImproved,
-    MOE,
-    ES_MOE,
-    EfficientSpatialRouterMoE,
-    ModularRouterExpertMoE,
-    UltraOptimizedMoE,
-    AdaptiveCapacityMoE,
-    HyperSplitMoE,
-    HyperFusedMoE,
-    HyperUltimateMoE,
-    UltimateOptimizedMoE,
-    AdaptiveGateMoE,
-    DualStreamGateRouter,
-    FusedAdaptiveGateMoE,
-    HybridAdaptiveGateMoE,
-    LowRankHybridAdaptiveGateMoE,
-    RefinedLowRankHybridAdaptiveGateMoE,
-    VisualDetailGate,
-    PyramidContextMixer,
-    DetailAwareLowRankHybridAdaptiveGateMoE,
-    ContextRefinedLowRankHybridAdaptiveGateMoE,
-    VisualEnhancedAdaptiveGateMoE,
-    A2C2fMoE,
-    ABlockMoE,
-)
 
 __all__ = (
-    "C3k2_Dynamic",
-    "C3k2UltraPro",
-    "C3k2MA",
-    "C3k2MA_Lite",
-    "C2f_LSKA",
-    "WaveC2f",
-    "DyC2f",
-    "A3C2f",
-    "OptimizedMOE",
-    "OptimizedMOEImproved",
-    "MOE",
-    "EfficientSpatialRouterMoE",
-    "ModularRouterExpertMoE",
-    "ES_MOE",
-    "UltraOptimizedMoE",
-    "AdaptiveCapacityMoE",
-    "HyperSplitMoE",
-    "HyperFusedMoE",
-    "HyperUltimateMoE",
-    "UltimateOptimizedMoE",
-    "AdaptiveGateMoE",
-    "DualStreamGateRouter",
-    "FusedAdaptiveGateMoE",
-    "HybridAdaptiveGateMoE",
-    "LowRankHybridAdaptiveGateMoE",
-    "RefinedLowRankHybridAdaptiveGateMoE",
-    "VisualDetailGate",
-    "PyramidContextMixer",
-    "DetailAwareLowRankHybridAdaptiveGateMoE",
-    "ContextRefinedLowRankHybridAdaptiveGateMoE",
-    "VisualEnhancedAdaptiveGateMoE",
-    "A2C2fMoE",
-    "ABlockMoE",
-    "OBB26",
-    "Pose26",
-    "Segment26",
-    "SemanticSegment",
-    "YOLOESegment26",
-    "RTMOPose",
-    "RLEPose",
-    
     "MP",
     "SP",
     "Conv",
@@ -810,10 +750,6 @@ __all__ = (
     "CBLinear",
     "CBFuse", 
     "ADown",
-    "DDetect",
-    "DOBB",
-    "DSegment",
-    "DPose",
     "OREPANBottleneck",
     "OREPANCSP",
     "OREPANCSPELAN4",
@@ -1471,6 +1407,9 @@ __all__ = (
     "pkinet_t", 
     "pkinet_s", 
     "pkinet_b",
+    "pkinetv2_t", 
+    "pkinetv2_s", 
+    "pkinetv2_s_branchsqrt5",
     "glnet_stl", 
     "glnet_stl_paramslot", 
     "glnet_4g", 
@@ -1671,6 +1610,16 @@ __all__ = (
     "h_vittt_tiny", 
     "h_vittt_small", 
     "h_vittt_base",
+    "vit5_tiny",
+    "vit5_small", 
+    "vit5_base", 
+    "vit5_large", 
+    "vit5_xlarge",
+    "vit5_attnres_tiny", 
+    "vit5_attnres_small", 
+    "vit5_attnres_base", 
+    "vit5_attnres_large", 
+    "vit5_attnres_xlarge",
     "tinyvim_s", 
     "tinyvim_b", 
     "tinyvim_l",
@@ -1792,6 +1741,10 @@ __all__ = (
     "D3Block",
     "D3C2f",
     "RepDown",
+    "C3k2_MixStructureBlock", 
+    "C2PSA_EMA",
+    "C2fMarine", 
+    "CoastSeaStem",
     
     "PatchEmbed_Faster",
     "PatchMerging_Faster", 

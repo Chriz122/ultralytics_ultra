@@ -3,7 +3,7 @@
 import contextlib
 import pickle
 import re
-import types
+import threading
 from copy import deepcopy
 from pathlib import Path
 
@@ -12,37 +12,6 @@ import torch.nn as nn
 
 from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.modules import (
-    C3k2UltraPro,
-    OptimizedMOE,
-    OptimizedMOEImproved,
-    EfficientSpatialRouterMoE,
-    ModularRouterExpertMoE,
-    UltraOptimizedMoE,
-    AdaptiveCapacityMoE,
-    HyperSplitMoE,
-    HyperFusedMoE,
-    HyperUltimateMoE,
-    UltimateOptimizedMoE,
-    AdaptiveGateMoE,
-    FusedAdaptiveGateMoE,
-    HybridAdaptiveGateMoE,
-    LowRankHybridAdaptiveGateMoE,
-    RefinedLowRankHybridAdaptiveGateMoE,
-    DetailAwareLowRankHybridAdaptiveGateMoE,
-    ContextRefinedLowRankHybridAdaptiveGateMoE,
-    VisualEnhancedAdaptiveGateMoE,
-    A2C2fMoE,
-    ABlockMoE,
-    C3k2_Dynamic,
-    C2f_LSKA,
-    MOE,
-    ES_MOE,
-    WaveC2f,
-    DyC2f,
-    A3C2f,
-    C3k2UltraPro,
-    C3k2MA,
-    C3k2MA_Lite,
     OBB26,
     Pose26,
     Segment26,
@@ -50,7 +19,6 @@ from ultralytics.nn.modules import (
     YOLOESegment26,
     RTMOPose,
     RLEPose,
-    
     MP,
     SP,
     AIFI,
@@ -852,6 +820,9 @@ from ultralytics.nn.modules import (
     pkinet_t, 
     pkinet_s, 
     pkinet_b,
+    pkinetv2_t, 
+    pkinetv2_s, 
+    pkinetv2_s_branchsqrt5,
     glnet_stl, 
     glnet_stl_paramslot, 
     glnet_4g, 
@@ -1013,6 +984,16 @@ from ultralytics.nn.modules import (
     h_vittt_tiny, 
     h_vittt_small, 
     h_vittt_base,
+    vit5_tiny,
+    vit5_small, 
+    vit5_base, 
+    vit5_large, 
+    vit5_xlarge,
+    vit5_attnres_tiny, 
+    vit5_attnres_small, 
+    vit5_attnres_base, 
+    vit5_attnres_large, 
+    vit5_attnres_xlarge,
     cpubone_nano, 
     cpubone_t0, 
     cpubone_s0, 
@@ -1178,6 +1159,10 @@ from ultralytics.nn.modules import (
     D3Block,
     D3C2f,
     RepDown,
+    C3k2_MixStructureBlock, 
+    C2PSA_EMA,
+    C2fMarine, 
+    CoastSeaStem,
     
     PatchEmbed_Faster, 
     PatchMerging_Faster,
@@ -1214,8 +1199,18 @@ from ultralytics.nn.modules import (
     MobileMamba_Block, 
     MobileMamba_Downsample,
 )
-from ultralytics.utils import DEFAULT_CFG_DICT, LOGGER, YAML, colorstr, emojis
-from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
+from ultralytics.utils import (
+    DEFAULT_CFG_DICT,
+    LOGGER,
+    SAFE_LOAD,
+    SETTINGS,
+    WINDOWS,
+    YAML,
+    IterableSimpleNamespace,
+    colorstr,
+    emojis,
+)
+from ultralytics.utils.checks import REMOTE_FILE_PREFIXES, check_file, check_requirements, check_suffix, check_yaml
 from ultralytics.utils.loss import (
     E2ELoss,
     PoseLoss26,
@@ -1250,14 +1245,14 @@ class BaseModel(torch.nn.Module):
     display, and weight loading capabilities.
 
     Attributes:
-        model (torch.nn.Module): The neural network model.
+        model (torch.nn.Sequential): The neural network model.
         save (list): List of layer indices to save outputs from.
         stride (torch.Tensor): Model stride values.
 
     Methods:
         forward: Perform forward pass for training or inference.
         predict: Perform inference on input tensor.
-        fuse: Fuse Conv2d and BatchNorm2d layers for optimization.
+        fuse: Fuse Conv/BatchNorm layers and reparameterize for optimization.
         info: Print model information.
         load: Load weights into the model.
         loss: Compute loss for training.
@@ -1293,7 +1288,7 @@ class BaseModel(torch.nn.Module):
             profile (bool): Print the computation time of each layer if True.
             visualize (bool): Save the feature maps of the model if True.
             augment (bool): Augment image during prediction.
-            embed (list, optional): A list of feature vectors/embeddings to return.
+            embed (list, optional): A list of layer indices to return embeddings from.
 
         Returns:
             (torch.Tensor): The last output of the model.
@@ -1309,25 +1304,21 @@ class BaseModel(torch.nn.Module):
             x (torch.Tensor): The input tensor to the model.
             profile (bool): Print the computation time of each layer if True.
             visualize (bool): Save the feature maps of the model if True.
-            embed (list, optional): A list of feature vectors/embeddings to return.
+            embed (list, optional): A list of layer indices to return embeddings from.
 
         Returns:
             (torch.Tensor): The last output of the model.
         """
-        y, dt, embeddings = [], [],[]  # outputs
-        embed = frozenset(embed) if embed is not None else {-1}
+        y, dt, embeddings = [], [], []  # outputs
+        embed = frozenset(embed) if embed else {-1}
         max_idx = max(embed)
-        
-        # Check if gradient checkpointing is enabled
-        use_gc = getattr(self, 'use_gradient_checkpointing', False) and self.training
-        
         for m in self.model:
             if m.f != -1:  # if not from previous layer
                 x = y[m.f] if isinstance(m.f, int) else [x if j == -1 else y[j] for j in m.f]  # from earlier layers
             if profile:
                 self._profile_one_layer(m, x, dt)
-            
-            # 1. 處理自定義主幹網絡 (如 MambaVision)
+                
+             # 1. 處理自定義主幹網絡 (如 MambaVision)
             if hasattr(m, 'backbone'):
                 x = m(x)
                 if len(x) != 5:  # 0 - 5
@@ -1338,18 +1329,12 @@ class BaseModel(torch.nn.Module):
                     else:
                         y.append(None)
                 x = x[-1]  # 最後一個輸出傳給下一層
-
-            # 2. 處理普通 YOLO 網絡層
-            else:
-                # Gradient Checkpointing Logic
-                if use_gc:
-                    x = self._apply_checkpointing(m, x)
-                else:
-                    x = m(x)  # run    
                 
-                # 修復點：確保無論是否啟用 use_gc，普通層的輸出都會被正確保存至 y 中
-                y.append(x if m.i in self.save else None)  # save output   
-
+            # 2. 處理普通 YOLO 網絡層    
+            else:
+                x = m(x)  # run
+                y.append(x if m.i in self.save else None)  # save output
+                
             if visualize:
                 feature_visualization(x, m.type, m.i, save_dir=visualize)
             if m.i in embed:
@@ -1357,53 +1342,6 @@ class BaseModel(torch.nn.Module):
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
         return x
-    
-    def _apply_checkpointing(self, m, x):
-        """
-        Applies gradient checkpointing to a module if conditions are met.
-        
-        Args:
-            m (nn.Module): The module to run.
-            x (torch.Tensor or list): The input tensor(s).
-            
-        Returns:
-            torch.Tensor: The output of the module.
-        """
-        # 1. Check if input requires grad (only check first tensor if input is list)
-        if isinstance(x, list):
-            requires_grad = any(t.requires_grad for t in x if isinstance(t, torch.Tensor))
-        elif isinstance(x, torch.Tensor):
-            requires_grad = x.requires_grad
-        else:
-            requires_grad = False
-            
-        if not requires_grad:
-            return m(x)
-
-        # 2. Check if module supports checkpointing (has state to save)
-        is_heavy = len(list(m.parameters())) > 0 
-        
-        # 3. Apply Checkpoint
-        if is_heavy:
-            # Note: use_reentrant=False is preferred for modern PyTorch
-            if isinstance(x, list):
-                # Handle list input (e.g. Detect layer) by unpacking/repacking
-                # This prevents in-place modification issues and ensures tensors are tracked
-                def wrapper(*args):
-                    x_list = list(args)
-                    out = m(x_list)
-                    if isinstance(out, list):
-                        return tuple(out) # Checkpoint expects tuple of tensors
-                    return out
-                
-                out = torch.utils.checkpoint.checkpoint(wrapper, *x, use_reentrant=False)
-                if isinstance(out, tuple):
-                    return list(out)
-                return out
-            else:
-                return torch.utils.checkpoint.checkpoint(m, x, use_reentrant=False)
-        else:
-            return m(x)
 
     def _predict_augment(self, x):
         """Perform augmentations on input image x and return augmented inference."""
@@ -1439,8 +1377,10 @@ class BaseModel(torch.nn.Module):
             LOGGER.info(f"{sum(dt):10.2f} {'-':>10s} {'-':>10s}  Total")
 
     def fuse(self, verbose=True):
-        """Fuse the `Conv2d()` and `BatchNorm2d()` layers of the model into a single layer for improved computation
-        efficiency.
+        """Fuse Conv/ConvTranspose and BatchNorm layers, and reparameterize RepConv/RepVGGDW for improved efficiency.
+
+        Args:
+            verbose (bool): Whether to print model information after fusion.
 
         Returns:
             (torch.nn.Module): The fused model is returned.
@@ -1492,13 +1432,13 @@ class BaseModel(torch.nn.Module):
         return self
 
     def is_fused(self, thresh=10):
-        """Check if the model has less than a certain threshold of BatchNorm layers.
+        """Check if the model has less than a certain threshold of normalization layers.
 
         Args:
-            thresh (int, optional): The threshold number of BatchNorm layers.
+            thresh (int, optional): The threshold number of normalization layers.
 
         Returns:
-            (bool): True if the number of BatchNorm layers in the model is less than the threshold, False otherwise.
+            (bool): True if the number of normalization layers in the model is less than the threshold, False otherwise.
         """
         bn = tuple(v for k, v in torch.nn.__dict__.items() if "Norm" in k)  # normalization layers, i.e. BatchNorm2d()
         return sum(isinstance(v, bn) for v in self.modules()) < thresh  # True if < 'thresh' BatchNorm layers in model
@@ -1509,12 +1449,12 @@ class BaseModel(torch.nn.Module):
         Args:
             detailed (bool): If True, prints out detailed information about the model.
             verbose (bool): If True, prints out the model information.
-            imgsz (int): The size of the image that the model will be trained on.
+            imgsz (int): The size of the image used for computing model information.
         """
         return model_info(self, detailed=detailed, verbose=verbose, imgsz=imgsz)
 
     def _apply(self, fn):
-        """Apply a function to all tensors in the model that are not parameters or registered buffers.
+        """Apply a function to all tensors in the model, including Detect head attributes like stride and anchors.
 
         Args:
             fn (function): The function to apply to the model.
@@ -1541,9 +1481,13 @@ class BaseModel(torch.nn.Module):
         """
         model = weights["model"] if isinstance(weights, dict) else weights  # torchvision models are not dicts
         csd = model.float().state_dict()  # checkpoint state_dict as FP32
+
+        # Remap classification head rows by class-name when nc differs (e.g. Obj365 -> COCO fine-tune)
+        cls_remapped = self._remap_cls_by_names(csd, model, verbose=verbose)
+
         updated_csd = intersect_dicts(csd, self.state_dict())  # intersect
         self.load_state_dict(updated_csd, strict=False)  # load
-        len_updated_csd = len(updated_csd)
+        len_updated_csd = len(updated_csd) + cls_remapped
         first_conv = "model.0.conv.weight"  # hard-coded to yolo models for now
         # mostly used to boost multi-channel training
         state_dict = self.state_dict()
@@ -1556,6 +1500,68 @@ class BaseModel(torch.nn.Module):
                 len_updated_csd += 1
         if verbose:
             LOGGER.info(f"Transferred {len_updated_csd}/{len(self.model.state_dict())} items from pretrained weights")
+
+    def _remap_cls_by_names(self, csd, src_model, verbose=True):
+        """Remap pretrained classification head rows to current class order by name.
+
+        Copies rows from pretrained cls layers into the current model's state_dict where the destination class name
+        matches a source class name (case-insensitive, whitespace-stripped). Useful when fine-tuning across datasets
+        with overlapping classes, whether the class counts differ (e.g. Objects365 -> COCO) or match but the class
+        order differs. Mutates the destination tensors in-place via state_dict references; matched cls tensors are
+        removed from `csd` so the subsequent intersect_dicts skips them.
+
+        Args:
+            csd (dict): Pretrained checkpoint state_dict (will be mutated).
+            src_model (torch.nn.Module): Pretrained module, used to read `.names` and `.nc`.
+            verbose (bool): Log mapping summary.
+
+        Returns:
+            (int): Number of cls tensors remapped (counted toward "Transferred" log line).
+        """
+        src_names = getattr(src_model, "names", None)
+        tgt_names = getattr(self, "names", None)
+        if not (isinstance(src_names, dict) and isinstance(tgt_names, dict)):
+            return 0
+        src_nc, tgt_nc = len(src_names), len(tgt_names)
+
+        def _norm(s):
+            return str(s).strip().lower()
+
+        # Skip default placeholder names {0:"0", 1:"1", ...} (also catches empty dicts) — nothing to match on
+        if any(all(str(k) == str(v) for k, v in n.items()) for n in (src_names, tgt_names)):
+            return 0
+
+        src_lookup = {_norm(v): k for k, v in src_names.items()}
+        idx = torch.tensor([src_lookup.get(_norm(tgt_names.get(k)), -1) for k in range(tgt_nc)], dtype=torch.long)
+        n_match = int((idx >= 0).sum())
+        # Skip if nothing matches, or class names already share order and count (intersect_dicts copies directly)
+        if n_match == 0 or (src_nc == tgt_nc and torch.equal(idx, torch.arange(tgt_nc))):
+            return 0
+
+        valid = idx >= 0
+        state_dict = self.state_dict()
+        # Exact class-logit conv weight/bias keys from the detection head(s) — restricting to these avoids
+        # class-ordering tensors that merely share the nc dimension (backbone blocks, box/mask/pose branches).
+        cls_keys = {
+            f"{name}.{attr}.{i}.{len(seq) - 1}.{p}"
+            for name, m in self.named_modules()
+            if isinstance(m, Detect)
+            for attr in ("cv3", "one2one_cv3")
+            for i, seq in enumerate(getattr(m, attr, ()))
+            if getattr(seq[-1], "out_channels", None) == tgt_nc
+            for p in ("weight", "bias")
+        }
+        remapped = 0
+        for k in cls_keys & csd.keys():
+            v_src, v_tgt = csd[k], state_dict[k]
+            if v_src.shape[1:] != v_tgt.shape[1:]:  # cls-conv weight input width (c3) differs across nc; copy bias only
+                continue
+            v_tgt[valid] = v_src[idx[valid]].to(v_tgt.dtype)
+            csd.pop(k)  # prevent intersect_dicts from copying these rows in the wrong (source) order
+            remapped += 1
+        if verbose and remapped:
+            LOGGER.info(f"Remapped {n_match}/{tgt_nc} cls head rows from pretrained weights by class name")
+        return remapped
 
     def loss(self, batch, preds=None):
         """Compute loss.
@@ -1574,8 +1580,8 @@ class BaseModel(torch.nn.Module):
     def init_criterion(self):
         """Initialize the loss criterion for the BaseModel."""
         raise NotImplementedError("compute_loss() needs to be implemented by task heads")
-    
-    
+
+
 def _initialize_yolo_model(model, cfg, ch, nc, verbose):
     """Initialize common YOLO model attributes from a YAML config."""
     model.yaml = cfg if isinstance(cfg, dict) else yaml_model_load(cfg)  # cfg dict
@@ -1668,6 +1674,24 @@ class DetectionModel(BaseModel):
         """Return whether the model uses end-to-end NMS-free detection."""
         return getattr(self.model[-1], "end2end", False)
 
+    @end2end.setter
+    def end2end(self, value):
+        """Override the end-to-end detection mode."""
+        self.set_head_attr(end2end=value)
+
+    def set_head_attr(self, **kwargs):
+        """Set attributes of the model head (last layer).
+
+        Args:
+            **kwargs (Any): Arbitrary keyword arguments representing attributes to set.
+        """
+        head = self.model[-1]
+        for k, v in kwargs.items():
+            if not hasattr(head, k):
+                LOGGER.warning(f"Head has no attribute '{k}'.")
+                continue
+            setattr(head, k, v)
+
     def _predict_augment(self, x):
         """Perform augmentations on input image x and return augmented inference and train outputs.
 
@@ -1675,7 +1699,7 @@ class DetectionModel(BaseModel):
             x (torch.Tensor): Input image tensor.
 
         Returns:
-            (torch.Tensor): Augmented inference output.
+            (tuple[torch.Tensor, None]): Augmented inference output and None for train output.
         """
         if getattr(self, "end2end", False) or self.__class__.__name__ != "DetectionModel":
             LOGGER.warning("Model does not support 'augment=True', reverting to single-scale prediction.")
@@ -1698,7 +1722,7 @@ class DetectionModel(BaseModel):
 
         Args:
             p (torch.Tensor): Predictions tensor.
-            flips (int): Flip type (0=none, 2=ud, 3=lr).
+            flips (int | None): Flip type (None=none, 2=ud, 3=lr).
             scale (float): Scale factor.
             img_size (tuple): Original image size (height, width).
             dim (int): Dimension to split at.
@@ -1799,8 +1823,8 @@ class SegmentationModel(DetectionModel):
     def init_criterion(self):
         """Initialize the loss criterion for the SegmentationModel."""
         return E2ELoss(self, v8SegmentationLoss) if getattr(self, "end2end", False) else v8SegmentationLoss(self)
-    
-    
+
+
 class SemanticSegmentationModel(BaseModel):
     """YOLO semantic segmentation model.
 
@@ -1990,7 +2014,7 @@ class ClassificationModel(BaseModel):
 
     @staticmethod
     def reshape_outputs(model, nc):
-        """Update a TorchVision classification model to class count 'n' if required.
+        """Update a TorchVision classification model to class count 'nc' if required.
 
         Args:
             model (torch.nn.Module): Model to update.
@@ -2056,13 +2080,13 @@ class RTDETRDetectionModel(DetectionModel):
         super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose)
 
     def _apply(self, fn):
-        """Apply a function to all tensors in the model that are not parameters or registered buffers.
+        """Apply a function to all tensors in the model, including decoder anchors and valid mask.
 
         Args:
             fn (function): The function to apply to the model.
 
         Returns:
-            (RTDETRDetectionModel): An updated BaseModel object.
+            (RTDETRDetectionModel): An updated RTDETRDetectionModel object.
         """
         self = super()._apply(fn)
         m = self.model[-1]
@@ -2081,11 +2105,11 @@ class RTDETRDetectionModel(DetectionModel):
 
         Args:
             batch (dict): Dictionary containing image and label data.
-            preds (torch.Tensor, optional): Precomputed model predictions.
+            preds (tuple, optional): Precomputed model predictions.
 
         Returns:
-            loss_sum (torch.Tensor): Total loss value.
-            loss_items (torch.Tensor): Main three losses in a tensor.
+            (torch.Tensor): Total loss value.
+            (torch.Tensor): Main three losses in a tensor.
         """
         if not hasattr(self, "criterion"):
             self.criterion = self.init_criterion()
@@ -2131,32 +2155,20 @@ class RTDETRDetectionModel(DetectionModel):
             visualize (bool): If True, save feature maps for visualization.
             batch (dict, optional): Ground truth data for evaluation.
             augment (bool): If True, perform data augmentation during inference.
-            embed (list, optional): A list of feature vectors/embeddings to return.
+            embed (list, optional): A list of layer indices to return embeddings from.
 
         Returns:
             (torch.Tensor): Model's output tensor.
         """
         y, dt, embeddings = [], [], []  # outputs
-        embed = frozenset(embed) if embed is not None else {-1}
+        embed = frozenset(embed) if embed else {-1}
         max_idx = max(embed)
-        
-        # Check if gradient checkpointing is enabled
-        use_gc = getattr(self, 'use_gradient_checkpointing', False) and self.training
-        
-        
         for m in self.model[:-1]:  # except the head part
             if m.f != -1:  # if not from previous layer
                 x = y[m.f] if isinstance(m.f, int) else [x if j == -1 else y[j] for j in m.f]  # from earlier layers
             if profile:
                 self._profile_one_layer(m, x, dt)
-            # x = m(x)  # run
-            
-            # Gradient Checkpointing Logic
-            if use_gc:
-                x = self._apply_checkpointing(m, x)
-            else:
-                x = m(x)  # run
-                
+            x = m(x)  # run
             y.append(x if m.i in self.save else None)  # save output
             if visualize:
                 feature_visualization(x, m.type, m.i, save_dir=visualize)
@@ -2218,7 +2230,7 @@ class WorldModel(DetectionModel):
         self.model[-1].nc = len(text)
 
     def get_text_pe(self, text, batch=80, cache_clip_model=True):
-        """Get text positional embeddings for offline inference without CLIP model.
+        """Get text positional embeddings using the CLIP model.
 
         Args:
             text (list[str]): List of class names.
@@ -2249,7 +2261,7 @@ class WorldModel(DetectionModel):
             visualize (bool): If True, save feature maps for visualization.
             txt_feats (torch.Tensor, optional): The text features, use it if it's given.
             augment (bool): If True, perform data augmentation during inference.
-            embed (list, optional): A list of feature vectors/embeddings to return.
+            embed (list, optional): A list of layer indices to return embeddings from.
 
         Returns:
             (torch.Tensor): Model's output tensor.
@@ -2259,7 +2271,7 @@ class WorldModel(DetectionModel):
             txt_feats = txt_feats.expand(x.shape[0], -1, -1)
         ori_txt_feats = txt_feats.clone()
         y, dt, embeddings = [], [], []  # outputs
-        embed = frozenset(embed) if embed is not None else {-1}
+        embed = frozenset(embed) if embed else {-1}
         max_idx = max(embed)
         for m in self.model:  # except the head part
             if m.f != -1:  # if not from previous layer
@@ -2340,7 +2352,7 @@ class YOLOEModel(DetectionModel):
 
     @smart_inference_mode()
     def get_text_pe(self, text, batch=80, cache_clip_model=False, without_reprta=False):
-        """Get text positional embeddings for offline inference without CLIP model.
+        """Get text positional embeddings using the CLIP model.
 
         Args:
             text (list[str]): List of class names.
@@ -2376,7 +2388,7 @@ class YOLOEModel(DetectionModel):
 
     @smart_inference_mode()
     def get_visual_pe(self, img, visual):
-        """Get visual embeddings.
+        """Get visual positional embeddings.
 
         Args:
             img (torch.Tensor): Input image tensor.
@@ -2421,7 +2433,7 @@ class YOLOEModel(DetectionModel):
         """Get fused vocabulary layer from the model.
 
         Args:
-            names (list): List of class names.
+            names (list[str]): List of class names.
 
         Returns:
             (nn.ModuleList): List of vocabulary modules.
@@ -2462,8 +2474,8 @@ class YOLOEModel(DetectionModel):
         """Get class positional embeddings.
 
         Args:
-            tpe (torch.Tensor, optional): Text positional embeddings.
-            vpe (torch.Tensor, optional): Visual positional embeddings.
+            tpe (torch.Tensor | None): Text positional embeddings.
+            vpe (torch.Tensor | None): Visual positional embeddings.
 
         Returns:
             (torch.Tensor): Class positional embeddings.
@@ -2490,7 +2502,7 @@ class YOLOEModel(DetectionModel):
             visualize (bool): If True, save feature maps for visualization.
             tpe (torch.Tensor, optional): Text positional embeddings.
             augment (bool): If True, perform data augmentation during inference.
-            embed (list, optional): A list of feature vectors/embeddings to return.
+            embed (list, optional): A list of layer indices to return embeddings from.
             vpe (torch.Tensor, optional): Visual positional embeddings.
             return_vpe (bool): If True, return visual positional embeddings.
 
@@ -2499,7 +2511,7 @@ class YOLOEModel(DetectionModel):
         """
         y, dt, embeddings = [], [], []  # outputs
         b = x.shape[0]
-        embed = frozenset(embed) if embed is not None else {-1}
+        embed = frozenset(embed) if embed else {-1}
         max_idx = max(embed)
         for m in self.model:  # except the head part
             if m.f != -1:  # if not from previous layer
@@ -2596,9 +2608,7 @@ class YOLOESegModel(YOLOEModel, SegmentationModel):
                 else self.init_criterion()
             )
 
-        if preds is None:
-            preds = self.forward(batch["img"], tpe=batch.get("txt_feats", None), vpe=batch.get("visuals", None))
-        return self.criterion(preds, batch)
+        return super().loss(batch, preds)
 
 
 class Ensemble(torch.nn.ModuleList):
@@ -2624,7 +2634,7 @@ class Ensemble(torch.nn.ModuleList):
         super().__init__()
 
     def forward(self, x, augment=False, profile=False, visualize=False):
-        """Generate the YOLO network's final layer.
+        """Run ensemble forward pass and concatenate predictions from all models.
 
         Args:
             x (torch.Tensor): Input tensor.
@@ -2633,8 +2643,8 @@ class Ensemble(torch.nn.ModuleList):
             visualize (bool): Whether to visualize the features.
 
         Returns:
-            y (torch.Tensor): Concatenated predictions from all models.
-            train_out (None): Always None for ensemble inference.
+            (torch.Tensor): Concatenated predictions from all models.
+            (None): Always None for ensemble inference.
         """
         y = [module(x, augment, profile, visualize)[0] for module in self]
         # y = torch.stack(y).max(0)[0]  # max ensemble
@@ -2694,68 +2704,183 @@ def temporary_modules(modules=None, attributes=None):
                 del sys.modules[old]
 
 
-class SafeClass:
-    """A placeholder class to replace unknown classes during unpickling."""
+class _SafeLoad:
+    """Opt-in restricted checkpoint loading: reconstruct only known model classes (`weights_only=True` plus an
+    allow-list) and build models without `eval()`.
 
-    def __init__(self, *args, **kwargs):
-        """Initialize SafeClass instance, ignoring all arguments."""
-        pass
+    Enabled per-process by the `ULTRALYTICS_SAFE_LOAD` env flag, or per-call by `torch_safe_load(..., safe_only=True)`.
+    Default loading (flag off) is unchanged.
+    """
 
-    def __call__(self, *args, **kwargs):
-        """Run SafeClass instance, ignoring all arguments."""
-        pass
+    # Restricted loading reconstructs allow-listed classes via the torch.serialization.safe_globals context manager,
+    # added in torch 2.5. On older torch it is unavailable, so restricted loading degrades to a standard load there.
+    SUPPORTED = hasattr(torch.serialization, "safe_globals")
+    _globals = None  # cached allow-list, built once
+    _local = threading.local()  # per-thread flag set while a weights_only load is in progress
 
+    @classmethod
+    def restricted(cls):
+        """Whether model construction should use the no-eval, known-layer path (env flag or an in-progress load)."""
+        return cls.SUPPORTED and (SAFE_LOAD or getattr(cls._local, "active", False))
 
-class SafeUnpickler(pickle.Unpickler):
-    """Custom Unpickler that replaces unknown classes with SafeClass."""
+    @classmethod
+    @contextlib.contextmanager
+    def loading(cls):
+        """Load with `weights_only=True`: scope the allow-list to this load and mark the thread restricted, so a
+        checkpoint that reaches model construction (parse_model) also uses the no-eval, known-layer path.
+        """
+        if cls._globals is None:
+            cls._globals = cls._build()
+        cls._local.active = True
+        try:
+            with torch.serialization.safe_globals(cls._globals):
+                yield
+        finally:
+            cls._local.active = False
 
-    def find_class(self, module, name):
-        """Attempt to find a class, returning SafeClass if not among safe modules.
+    @staticmethod
+    def activation(act):
+        """Resolve a model-yaml `activation` spec to a `torch.nn` module instance without `eval()`.
 
-        Args:
-            module (str): Module name.
-            name (str): Class name.
+        Accepts only the documented `[torch.]nn.<Class>(literal args)` shape (e.g. `nn.SiLU()`,
+        `torch.nn.LeakyReLU(0.1)`) with literal arguments, and rejects anything else.
+        """
+        import ast
+
+        try:
+            call = ast.parse(act.strip(), mode="eval").body
+            assert isinstance(call, ast.Call)
+            attrs = []
+            node = call.func
+            while isinstance(node, ast.Attribute):  # unwind e.g. torch.nn.SiLU -> ["SiLU","nn","torch"]
+                attrs.append(node.attr)
+                node = node.value
+            assert isinstance(node, ast.Name)
+            attrs.append(node.id)  # e.g. ["SiLU", "nn"] or ["SiLU", "nn", "torch"]
+            assert attrs[1:] in (["nn"], ["nn", "torch"]), "activation must be a torch.nn class"
+            klass = getattr(nn, attrs[0])
+            assert isinstance(klass, type) and issubclass(klass, nn.Module)
+            args = [ast.literal_eval(a) for a in call.args]
+            kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
+            return klass(*args, **kwargs)
+        except Exception as e:
+            raise TypeError(
+                emojis(f"ERROR ❌️ unsupported activation '{act}' blocked during restricted model load.")
+            ) from e
+
+    @classmethod
+    def _build(cls):
+        """Auto-discover `nn.Module` subclasses across `torch.nn` and the ultralytics model families, registered under
+        every namespace path they are reachable from (covering re-exports such as `block.RealNVP` as
+        `head.RealNVP`), plus torchvision transforms and legacy aliases.
 
         Returns:
-            (type): Found class or SafeClass.
+            (list): Items for `torch.serialization.safe_globals` — classes and `(obj, "module.Name")` aliases.
         """
-        safe_modules = (
-            "torch",
-            "collections",
-            "collections.abc",
-            "builtins",
-            "math",
-            "numpy",
-            # Add other modules considered safe
-        )
-        if module in safe_modules:
-            return super().find_class(module, name)
+        import enum
+        import importlib
+        import inspect
+        import pathlib
+        import pkgutil
+
+        import torch.nn.modules as torch_nn
+
+        import ultralytics.nn.modules as ul_nn
+        import ultralytics.nn.tasks as ul_tasks
+
+        allow = []
+
+        def _scan(pkg):
+            mods = [pkg]
+            if hasattr(pkg, "__path__"):  # package: include all submodules
+                for info in pkgutil.iter_modules(pkg.__path__, f"{pkg.__name__}."):
+                    try:
+                        mods.append(importlib.import_module(info.name))
+                    except Exception:  # optional/oddball submodule — skip
+                        continue
+            for mod in mods:
+                for name, klass in inspect.getmembers(mod, inspect.isclass):
+                    if issubclass(klass, nn.Module):
+                        # Register under the path the class is reachable from — matches how a checkpoint pickled it.
+                        allow.append((klass, f"{mod.__name__}.{name}"))
+
+        _scan(torch_nn)  # PyTorch nn modules
+        _scan(ul_nn)  # ultralytics block/conv/head/transformer
+        _scan(ul_tasks)  # ultralytics task models
+
+        # Non-nn.Module data globals in official checkpoints, incl. the pre-8.0.44 `ultralytics.yolo.utils` path.
+        allow.append(IterableSimpleNamespace)
+        allow.append((IterableSimpleNamespace, "ultralytics.yolo.utils.IterableSimpleNamespace"))
+
+        # Classification preprocessing transforms.
+        try:
+            import torchvision.transforms.transforms as tvt
+            from torchvision.transforms.functional import InterpolationMode
+
+            allow += [tvt.Compose, tvt.Normalize, tvt.Resize, tvt.CenterCrop, tvt.ToTensor, InterpolationMode]
+        except ImportError:
+            pass
+
+        # Legacy/cross-platform aliases (pickled paths with no current class namespace), mirroring temporary_modules().
+        from ultralytics.utils.loss import E2EDetectLoss
+
+        def _getattr(obj, name):  # ckpts pickle `Detect.forward` and `InterpolationMode.BILINEAR` via getattr
+            if isinstance(obj, type) and not name.startswith("__") and issubclass(obj, (nn.Module, enum.Enum)):
+                return getattr(obj, name)
+            raise pickle.UnpicklingError(f"unsafe getattr({obj!r}, {name!r}) blocked during restricted model load")
+
+        allow += [
+            (nn.Identity, "ultralytics.nn.modules.block.Silence"),  # YOLOv9e
+            (DetectionModel, "ultralytics.nn.tasks.YOLOv10DetectionModel"),  # YOLOv10
+            (E2EDetectLoss, "ultralytics.utils.loss.v10DetectLoss"),  # YOLOv10
+            (_getattr, "builtins.getattr"),  # non-det YOLOv8, YOLO11 ckpts (restrict to nn.Module attrs)
+        ]
+        if WINDOWS:
+            allow += [
+                pathlib.WindowsPath,
+                (pathlib.WindowsPath, "pathlib.WindowsPath"),
+                (pathlib.WindowsPath, "pathlib.PosixPath"),
+                (pathlib.WindowsPath, f"{pathlib.PosixPath.__module__}.{pathlib.PosixPath.__qualname__}"),
+            ]
         else:
-            return SafeClass
+            allow += [
+                pathlib.PosixPath,
+                (pathlib.PosixPath, "pathlib.PosixPath"),
+                (pathlib.PosixPath, "pathlib.WindowsPath"),
+                (pathlib.PosixPath, f"{pathlib.WindowsPath.__module__}.{pathlib.WindowsPath.__qualname__}"),
+            ]
+        return allow
 
 
-def torch_safe_load(weight, safe_only=False):
+def torch_safe_load(weight, safe_only=None):
     """Attempt to load a PyTorch model with the torch.load() function. If a ModuleNotFoundError is raised, it catches
     the error, logs a warning message, and attempts to install the missing module via the check_requirements()
     function. After installation, the function again attempts to load the model using torch.load().
 
     Args:
-        weight (str): The file path of the PyTorch model.
-        safe_only (bool): If True, replace unknown classes with SafeClass during loading.
+        weight (str | Path): The file path of the PyTorch model.
+        safe_only (bool, optional): Load with `torch.load(weights_only=True)`, reconstructing only the known
+            Ultralytics/torch model classes on the allow-list. Defaults to the `ULTRALYTICS_SAFE_LOAD` environment
+            variable (off), so standard usage is unchanged; set the env to opt in.
 
     Returns:
-        ckpt (dict): The loaded model checkpoint.
-        file (str): The loaded filename.
+        (dict): The loaded model checkpoint.
+        (str): The loaded filename.
 
     Examples:
         >>> from ultralytics.nn.tasks import torch_safe_load
         >>> ckpt, file = torch_safe_load("path/to/best.pt", safe_only=True)
     """
-    from ultralytics.utils.downloads import attempt_download_asset
+    from ultralytics.utils.downloads import GITHUB_ASSETS_NAMES, attempt_download_asset
 
+    if safe_only is None:
+        safe_only = SAFE_LOAD
+    if safe_only and not _SafeLoad.SUPPORTED:
+        safe_only = False
     check_suffix(file=weight, suffix=".pt")
     file = attempt_download_asset(weight)  # search online if missing locally
-    try:
+
+    def _load():
         with temporary_modules(
             modules={
                 "ultralytics.yolo.utils": "ultralytics.utils",
@@ -2766,24 +2891,38 @@ def torch_safe_load(weight, safe_only=False):
                 "ultralytics.nn.modules.block.Silence": "torch.nn.Identity",  # YOLOv9e
                 "ultralytics.nn.tasks.YOLOv10DetectionModel": "ultralytics.nn.tasks.DetectionModel",  # YOLOv10
                 "ultralytics.utils.loss.v10DetectLoss": "ultralytics.utils.loss.E2EDetectLoss",  # YOLOv10
+                # resolve cross-platform pathlib pickle incompatibility
+                **(
+                    {"pathlib.PosixPath": "pathlib.WindowsPath"}
+                    if WINDOWS
+                    else {"pathlib.WindowsPath": "pathlib.PosixPath"}
+                ),
             },
         ):
             if safe_only:
-                # Load via custom pickle module
-                safe_pickle = types.ModuleType("safe_pickle")
-                safe_pickle.Unpickler = SafeUnpickler
-                safe_pickle.load = lambda file_obj: SafeUnpickler(file_obj).load()
-                with open(file, "rb") as f:
-                    ckpt = torch_load(f, pickle_module=safe_pickle)
-            else:
-                ckpt = torch_load(file, map_location="cpu")
+                with _SafeLoad.loading():  # weights_only load scoped to the known-class allow-list
+                    return torch_load(file, map_location="cpu", weights_only=True)
+            return torch_load(file, map_location="cpu")
+
+    try:
+        ckpt = _load()
+
+    except RuntimeError as e:
+        # Recover only a corrupt cached official asset requested by bare name; never touch user-supplied paths.
+        name = Path(str(weight)).name
+        if "PytorchStreamReader" not in str(e) or str(weight) != name or name not in GITHUB_ASSETS_NAMES:
+            raise
+        LOGGER.warning(f"Corrupt cache {file}, re-downloading {weight}...")
+        Path(file).unlink(missing_ok=True)
+        file = attempt_download_asset(weight)
+        ckpt = _load()
 
     except ModuleNotFoundError as e:  # e.name is missing module name
-        if e.name == "models":
+        if e.name in {"models", "models.yolo", "models.common", "models.experimental"}:
             raise TypeError(
                 emojis(
                     f"ERROR ❌️ {weight} appears to be an Ultralytics YOLOv5 model originally trained "
-                    f"with https://github.com/ultralytics/yolov5.\nThis model is NOT forwards compatible with "
+                    f"with https://github.com/ultralytics/yolov5. This model is NOT forwards compatible with "
                     f"YOLOv8 at https://github.com/ultralytics/ultralytics."
                     f"\nRecommend fixes are to train a new model using the latest 'ultralytics' package or to "
                     f"run a command with an official Ultralytics model, i.e. 'yolo predict model=yolo26n.pt'"
@@ -2795,6 +2934,18 @@ def torch_safe_load(weight, safe_only=False):
                     f"ERROR ❌️ {weight} requires numpy>=1.26.1, however numpy=={__import__('numpy').__version__} is installed."
                 )
             ) from e
+        elif e.name and e.name.startswith("ultralytics."):
+            raise ModuleNotFoundError(
+                emojis(
+                    f"ERROR ❌️ {weight} requires missing Ultralytics module '{e.name}'. "
+                    "Train a new model using the latest 'ultralytics' package or run a command with an official "
+                    "Ultralytics model, i.e. 'yolo predict model=yolo26n.pt'"
+                )
+            ) from e
+        if safe_only:
+            # Under weights_only loading, do not auto-install a module named by the checkpoint or fall back to a
+            # weights_only=False reload.
+            raise
         LOGGER.warning(
             f"{weight} appears to require '{e.name}', which is not in Ultralytics requirements."
             f"\nAutoInstall will run now for '{e.name}' but this feature will be removed in the future."
@@ -2803,6 +2954,18 @@ def torch_safe_load(weight, safe_only=False):
         )
         check_requirements(e.name)  # install missing module
         ckpt = torch_load(file, map_location="cpu")
+
+    except pickle.UnpicklingError as e:
+        # weights_only=True encountered a global outside the allow-list. The default (weights_only=False) path can also
+        # raise this for a corrupt or legacy file, so re-raise verbatim there to preserve existing behavior.
+        if not safe_only:
+            raise
+        raise TypeError(
+            emojis(
+                f"ERROR ❌️ {weight} references types outside the supported Ultralytics checkpoint format. "
+                f"Use an official Ultralytics model, i.e. 'yolo predict model=yolo26n.pt'"
+            )
+        ) from e
 
     if not isinstance(ckpt, dict):
         # File is likely a YOLO instance saved with i.e. torch.save(model, "saved_model.pt")
@@ -2816,7 +2979,7 @@ def torch_safe_load(weight, safe_only=False):
 
 
 def load_checkpoint(weight, device=None, inplace=True, fuse=False):
-    """Load a single model weights.
+    """Load single model weights.
 
     Args:
         weight (str | Path): Model weight path.
@@ -2825,16 +2988,26 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
         fuse (bool): Whether to fuse model.
 
     Returns:
-        model (torch.nn.Module): Loaded model.
-        ckpt (dict): Model checkpoint dictionary.
+        (torch.nn.Module): Loaded model.
+        (dict): Model checkpoint dictionary.
     """
+    if str(weight).lower().startswith(REMOTE_FILE_PREFIXES):
+        weight = check_file(weight, download_dir=SETTINGS["weights_dir"])
     ckpt, weight = torch_safe_load(weight)  # load ckpt
     args = {**DEFAULT_CFG_DICT, **(ckpt.get("train_args", {}))}  # combine model and default args, preferring model args
-    model = (ckpt.get("ema") or ckpt["model"]).float()  # FP32 model
+    candidate = ckpt.get("ema") or ckpt.get("model")
+    if not isinstance(candidate, torch.nn.Module):
+        raise TypeError(
+            emojis(
+                f"ERROR ❌️ {weight} references types outside the supported Ultralytics checkpoint format. "
+                f"Use an official Ultralytics model, i.e. 'yolo predict model=yolo26n.pt'"
+            )
+        )
+    model = candidate.float()  # FP32 model
 
     # Model compatibility updates
     model.args = args  # attach args to model
-    model.pt_path = weight  # attach *.pt file path to model
+    model.pt_path = str(weight)  # attach *.pt file path to model as string (avoids WindowsPath pickle issues)
     model.task = getattr(model, "task", guess_model_task(model))
     if not hasattr(model, "stride"):
         model.stride = torch.tensor([32.0])
@@ -2861,8 +3034,8 @@ def parse_model(d, ch, verbose=True):
         verbose (bool): Whether to print model details.
 
     Returns:
-        model (torch.nn.Sequential): PyTorch model.
-        save (list): Sorted list of output layers.
+        (torch.nn.Sequential): PyTorch model.
+        (list): Sorted list of layer indices whose outputs need to be saved.
     """
     import ast
 
@@ -2880,8 +3053,11 @@ def parse_model(d, ch, verbose=True):
         depth, width, max_channels, threshold = scales[scale]
         # depth, width, max_channels = scales[scale]
 
+    restricted = _SafeLoad.restricted()
     if act:
-        Conv.default_act = eval(act)  # redefine default activation, i.e. Conv.default_act = torch.nn.SiLU()
+        # redefine default activation, i.e. Conv.default_act = torch.nn.SiLU(). Under restricted loading, resolve the
+        # spec without eval() (see _SafeLoad.activation).
+        Conv.default_act = _SafeLoad.activation(act) if restricted else eval(act)
         if verbose:
             LOGGER.info(f"{colorstr('activation:')} {act}")  # print
 
@@ -2890,38 +3066,9 @@ def parse_model(d, ch, verbose=True):
     ch = [ch]
     layers, save, c2 = [], [], ch[-1]  # layers, savelist, ch out
     backbone = False
-    
+
     base_modules = frozenset(
         {
-            OptimizedMOE,
-            OptimizedMOEImproved,
-            UltraOptimizedMoE,
-            AdaptiveCapacityMoE,
-            HyperSplitMoE,
-            HyperFusedMoE,
-            HyperUltimateMoE,
-            UltimateOptimizedMoE,
-            AdaptiveGateMoE,
-            FusedAdaptiveGateMoE,
-            HybridAdaptiveGateMoE,
-            LowRankHybridAdaptiveGateMoE,
-            RefinedLowRankHybridAdaptiveGateMoE,
-            DetailAwareLowRankHybridAdaptiveGateMoE,
-            ContextRefinedLowRankHybridAdaptiveGateMoE,
-            VisualEnhancedAdaptiveGateMoE,
-            C3k2_Dynamic,
-            C2f_LSKA,
-            MOE,
-            WaveC2f,
-            DyC2f,
-            A3C2f,
-            C3k2UltraPro,
-            C3k2MA,
-            C3k2MA_Lite,
-            ES_MOE,
-            A2C2fMoE,
-            ABlockMoE,
-            
             Classify,
             Conv,
             Conv_BCN,
@@ -3220,6 +3367,10 @@ def parse_model(d, ch, verbose=True):
             D3Block,
             D3C2f,
             RepDown,
+            C3k2_MixStructureBlock, 
+            C2PSA_EMA,
+            C2fMarine, 
+            CoastSeaStem,
             
             PatchEmbed_Faster, 
             PatchMerging_Faster,
@@ -3259,15 +3410,6 @@ def parse_model(d, ch, verbose=True):
     )
     repeat_modules = frozenset(  # modules with 'repeat' arguments
         {
-            C3k2_Dynamic,
-            C2f_LSKA,
-            WaveC2f,
-            DyC2f,
-            A3C2f,
-            C3k2UltraPro,
-            C3k2MA,
-            C3k2MA_Lite,
-            
             BottleneckCSP, 
             BottleneckCSP2, 
             BottleneckCSPA, 
@@ -3378,7 +3520,6 @@ def parse_model(d, ch, verbose=True):
             MANet, 
             ALSS, 
             A2C2f, 
-            A2C2fMoE,
             LaSt_A2C2f,
             A2C2f_5,
             A2C2f_5_RoPEMixed,
@@ -3412,6 +3553,10 @@ def parse_model(d, ch, verbose=True):
             ViT5Block,
             C2f_FullAttnRes,
             D3C2f,
+            C3k2_MixStructureBlock, 
+            C2PSA_EMA,
+            C2fMarine, 
+            CoastSeaStem,
             
             ParCBlock,
             vHeatStage,
@@ -3421,14 +3566,16 @@ def parse_model(d, ch, verbose=True):
         }
     )
     for i, (f, n, m, args) in enumerate(d["backbone"] + d["head"]):  # from, number, module, args
-        t = m
         m = (
             getattr(torch.nn, m[3:])
-            if "nn." in m
+            if m.startswith("nn.")
             else getattr(__import__("torchvision").ops, m[16:])
-            if "torchvision.ops." in m
+            if m.startswith("torchvision.ops.")
             else globals()[m]
         )  # get module
+        if restricted and not (isinstance(m, type) and issubclass(m, torch.nn.Module)):
+            # Under restricted loading, only known model layers may be named here.
+            raise TypeError(emojis(f"ERROR ❌️ module '{m}' is not a permitted model layer under restricted loading."))
         for j, a in enumerate(args):
             if isinstance(a, str):
                 with contextlib.suppress(ValueError):
@@ -3447,7 +3594,7 @@ def parse_model(d, ch, verbose=True):
                 args.insert(2, n)  # number of repeats
                 n = 1
             if m in {C3k2, C3k2_ConvNeXtV2Block, C3k2_FasterBlock, C3k2_WTConv, C3k2_SAConv, C3k2_RepVGG, C3k2_OREPA_backbone, C3k2_OREPA_neck,
-                     C3k2_MLLABlock1, C3k2_MLLABlock2, C3k2_DiTBlock, C3k2_UIB, C3k2_DSConv, DSC3k2, C3k2PBA, C3k2PCA, C3k2_AttnRes}:  # for M/L/X sizes
+                     C3k2_MLLABlock1, C3k2_MLLABlock2, C3k2_DiTBlock, C3k2_UIB, C3k2_DSConv, DSC3k2, C3k2PBA, C3k2PCA, C3k2_AttnRes, C3k2_MixStructureBlock}:  # for M/L/X sizes
                 legacy = False
                 if scale in "mlx":
                     args[3] = True
@@ -3456,14 +3603,12 @@ def parse_model(d, ch, verbose=True):
                 legacy = False
                 if scale in "lx":  # for L/X sizes
                     args.extend((True, 1.2))
-            if m is A2C2fMoE:
-                legacy = False
             if m is C2fCIB:
                 legacy = False
         elif m in {SegNext_Attention, DAttention, DAttentionBaseline, TripletAttention, deformable_LKA_Attention, 
-                   ContextGuidedBlock_Down, MultiDilatelocalAttention, BiLevelRoutingAttention,
-                   SEAM, MultiSEAM, FFA, HAT, OREPA, IAT, SELayerV1, SELayerV2, LSKA, RIDNET,
-                   ADNet, FocalModulation, EMA, LAE, LocalWindowAttention, DiTBlock}:
+                    ContextGuidedBlock_Down, MultiDilatelocalAttention, BiLevelRoutingAttention,
+                    SEAM, MultiSEAM, FFA, HAT, OREPA, IAT, SELayerV1, SELayerV2, LSKA, RIDNET,
+                    ADNet, FocalModulation, EMA, LAE, LocalWindowAttention, DiTBlock}:   
             c2 = ch[f]
             args = [c2, *args]
         elif m in {Bi_FPN}:
@@ -3576,7 +3721,7 @@ def parse_model(d, ch, verbose=True):
             c2 = ch[f[1]]
             args = [c2, *args]
         elif m in (CrissCrossAttention, ShuffleAttention, SEAttention,
-                   SKAttention, ECAAttention, MHSA, CBAM):
+                    SKAttention, ECAAttention, MHSA, CBAM):
             c1, c2 = ch[f], args[0]
             if c2 != nc:  # if not output
                 c2 = make_divisible(min(c2, max_channels) * width, 8)
@@ -3694,67 +3839,68 @@ def parse_model(d, ch, verbose=True):
             c1 = ch[f]
             args = [*args[1:]]
         elif m in {pvt_v2_b0, pvt_v2_b1, pvt_v2_b2, pvt_v2_b3, pvt_v2_b4, pvt_v2_b5,
-                   MobileNetV1, MobileNetV2_n, MobileNetV2_s, MobileNetV2_m, MobileNetV3_large_n, MobileNetV3_large_s, 
-                   MobileNetV3_large_m, MobileNetV3_small_n, MobileNetV3_small_s, MobileNetV3_small_m, mobile_vit_xx_small, mobile_vit_x_small, mobile_vit_small,
-                   MobileNetV4ConvLarge, MobileNetV4ConvSmall, MobileNetV4ConvMedium, MobileNetV4HybridMedium, MobileNetV4HybridLarge,
-                   mobile_vit2_xx_small, efficient, efficientnet_v2, Ghostnetv1, GhostNetV2, convnext_tiny, convnext_small, convnext_base, convnext_large, convnext_xlarge, 
-                   convnextv2_atto, convnextv2_femto, convnext_pico, convnextv2_nano, convnextv2_tiny, convnextv2_base, convnextv2_large, convnextv2_huge, 
-                   EfficientViT_M0, EfficientViT_M1, EfficientViT_M2, EfficientViT_M3, EfficientViT_M4, EfficientViT_M5, efficientvit_backbone_b0, 
-                   efficientvit_backbone_b1, efficientvit_backbone_b2, efficientvit_backbone_b3, repvit_m0_6, repvit_m0_9, repvit_m1_0, 
-                   repvit_m1_1, repvit_m1_5, repvit_m2_3, starnet_s050, starnet_s100, starnet_s150, starnet_s1, starnet_s2, starnet_s3, starnet_s4,
-                   fasternet_t0, fasternet_t1, fasternet_t2, fasternet_s, fasternet_m, fasternet_l, unireplknet_a, unireplknet_f, unireplknet_p, unireplknet_n, unireplknet_t, 
-                   unireplknet_s, unireplknet_b, unireplknet_l, unireplknet_xl, LSKNET_T, LSKNET_S, moganet_xtiny, moganet_tiny, moganet_small, moganet_base, moganet_large, moganet_xlarge,
-                   mspanet50, mspanet101, vanillanet_5, vanillanet_6, vanillanet_7, vanillanet_8, vanillanet_9, vanillanet_10, vanillanet_11, vanillanet_12, 
-                   vanillanet_13, vanillanet_13_x1_5, vanillanet_13_x1_5_ada_pool, mambaout_femto, mambaout_kobe, mambaout_tiny, mambaout_small, mambaout_base,
-                   RMT_T, RMT_S, RMT_B, RMT_L, revcol_tiny, revcol_small, revcol_base, revcol_large, revcol_xlarge, SwinTransformer_Tiny, SwinTransformer_Tiny_c24, SwinTransformer_Small, 
-                   SwinTransformer_Base, SwinTransformer_Large, SwinTransformer_mona_Tiny, SwinTransformer_mona_Small, SwinTransformer_mona_Base, SwinTransformer_mona_Large, 
-                   swin_transformer_v2_t, swin_transformer_v2_s, swin_transformer_v2_b, swin_transformer_v2_l, swin_transformer_v2_h, swin_transformer_v2_g, SlabSwinTransformer_T, SlabSwinTransformer_S, 
-                   SlabSwinTransformer_B, EMO_1M, EMO_2M, EMO_5M, EMO_6M, EMO2_1M_k5_hybrid, EMO2_1M_k5_hybrid_256, EMO2_1M_k5_hybrid_512, EMO2_2M_k5_hybrid, EMO2_2M_k5_hybrid_256, EMO2_2M_k5_hybrid_512, 
-                   EMO2_5M_k5_hybrid, EMO2_5M_k5_hybrid_256, EMO2_5M_k5_hybrid_512, EMO2_20M_k5_hybrid, EMO2_20M_k5_hybrid_256, EMO2_50M_k5_hybrid, ShuffleNetG1, ShuffleNetG2, ShuffleNetG3, ShuffleNetG4, 
-                   ShuffleNetG8, shufflenetv2_05, shufflenetv2_10, shufflenetv2_15, shufflenetv2_20, VGG11, VGG13, VGG16, VGG19, ResNet18, ResNet34, ResNet50, ResNet101, ResNet152, resnet18_moe, resnet34_moe, 
-                   resnet50_moe, resnet101_moe, resnet152_moe, overlock_xt, overlock_t, overlock_s, overlock_b, rdnet_tiny, rdnet_small, rdnet_base, rdnet_large, smt_t, smt_s, smt_b, smt_l, GroupMixFormerMiny, 
-                   GroupMixFormerTiny, GroupMixFormerSmall, GroupMixFormerBase, GroupMixFormerLarge, pola_pvt_tiny, pola_pvt_small, pola_pvt_medium, pola_pvt_large, nextvit_small, nextvit_base, nextvit_large, 
-                   focalnet_tiny_srf, focalnet_tiny_lrf, focalnet_small_srf, focalnet_small_lrf, focalnet_base_srf, focalnet_base_lrf, focalnet_large_fl3, focalnet_large_fl4, focalnet_xlarge_fl3, focalnet_xlarge_fl4, 
-                   focalnet_huge_fl3, focalnet_huge_fl4, poolformer_s12, poolformer_s24, poolformer_s36, poolformer_m48, poolformer_m36, inceptionnext_tiny, inceptionnext_small, inceptionnext_base, inceptionnext_base_384,
-                   fastvit_t8, fastvit_t12, fastvit_s12, fastvit_sa12, fastvit_sa24, fastvit_sa36, fastvit_ma36, NFNetF0, NFNetF1, NFNetF2, NFNetF3, NFNetF4, NFNetF5, NFNetF6, NFNetF7,
-                   DFormerv2_S, DFormerv2_B, DFormerv2_L, dfformer_s18, dfformer_s36, dfformer_m36, dfformer_b36, gfformer_s18, cdfformer_s18, cdfformer_s36, cdfformer_m36, cdfformer_b36, 
-                   dfformer_s18_gelu, dfformer_s18_relu, dfformer_s18_k2, dfformer_s18_d8, dfformer_s18_afno, GhostNet_1_0, epsanet50, epsanet101, GhostNet_Reparam,
-                   efficientformerv2_s0, efficientformerv2_s1, efficientformerv2_s2, efficientformerv2_l, EdgeVitXXS, EdgeVitXS, EdgeVitS, sa_resnet50, sa_resnet101, sa_resnet152, 
-                   GreedyViG_S, GreedyViG_M, GreedyViG_B, mobilevigv2_ti, mobilevigv2_s, mobilevigv2_m, mobilevigv2_b, uniformer_light_xxs, uniformer_light_xs, 
-                   SwiftFormer_XS, SwiftFormer_S, SwiftFormer_L1, SwiftFormer_L3, pvtv2_b0, pvtv2_b1, pvtv2_b2, pvtv2_b2_li, pvtv2_b3, pvtv2_b4, pvtv2_b5, slab_pvt_v2_b0, slab_pvt_v2_b1, 
-                   slab_pvt_v2_b2, slab_pvt_v2_b2_li, slab_pvt_v2_b3, slab_pvt_v2_b4, slab_pvt_v2_b5, conv2former_n, conv2former_t, conv2former_s, conv2former_b, conv2former_b_22k, 
-                   conv2former_l, LWGANet_L0_1242_e32_k11_GELU, LWGANet_L1_1242_e64_k11_GELU, LWGANet_L2_1442_e96_k11_ReLU, hornet_tiny_7x7, hornet_tiny_gf, hornet_small_7x7, hornet_small_gf, 
-                   hornet_base_7x7, hornet_base_gf, hornet_base_gf_img384, hornet_large_7x7, hornet_large_gf, hornet_large_gf_img384, EfficientViM_M1, EfficientViM_M2, 
-                   EfficientViM_M3, EfficientViM_M4, SHViT_S1, SHViT_S2, SHViT_S3, SHViT_S4, RCViT_XS, RCViT_S, RCViT_M, RCViT_T, gc_vit_xxtiny, gc_vit_xtiny, 
-                   gc_vit_tiny, gc_vit_tiny2, gc_vit_small, gc_vit_small2, gc_vit_base, gc_vit_large, gc_vit_large_224_21k, gc_vit_large_384_21k, gc_vit_large_512_21k, 
-                   convit_tiny_backbone, convit_small_backbone, convit_base_backbone, RepVGG_A0, RepVGG_A1, RepVGG_A2, RepVGG_B0, RepVGG_B1, RepVGG_B1g2, RepVGG_B1g4, RepVGG_B2, RepVGG_B2g2, 
-                   RepVGG_B2g4, RepVGG_B3, RepVGG_B3g2, RepVGG_B3g4, RepVGG_D2se, orthonet34, orthonet50, orthonet101, orthonet152, decouplenet_d0, decouplenet_d1, decouplenet_d2, 
-                   sbcformer_xs, sbcformer_s, sbcformer_b, sbcformer_l, fanet_tiny, fanet_small, cosnet_tiny, cosnet_small, cosnet_base, wtconvnext_tiny, wtconvnext_small, wtconvnext_base, 
-                   wtconvnext_large, wtconvnext_xlarge, MLLA_Tiny, MLLA_Small, MLLA_Base, pkinet_t, pkinet_s, pkinet_b, glnet_stl, glnet_stl_paramslot, glnet_4g, glnet_9g, glnet_16g,
-                   RAVLT_T, RAVLT_S, RAVLT_B, RAVLT_L, slak_tiny, slak_small, slak_base, slak_large, svt_s, svt_b, svt_l, EViT_Tiny, EViT_Small, EViT_Base, EViT_Large, uni_resnet50, 
-                   uni_resnet101, sgformer_s, sgformer_m, sgformer_b, spanet_s, spanet_m, spanet_mx, spanet_b, spanet_bx, kw_resnet18, kw_resnet50, StripMLPNet_LightTiny, StripMLPNet_Tiny, 
-                   StripMLPNet_Small, StripMLPNet_Base, QARepVGG_A0, QARepVGGV1_A0, QARepVGGV2_A0, QARepVGGV2_A0_d01, QARepVGGV2_A0_DW, QARepVGGV6_A0, QARepVGG_A0_ReLU6, QARepVGGV2_A0_PReLU, 
-                   QARepVGGV2_A1, QARepVGGV2_A2, QARepVGGV2_B0, QARepVGGV2_B1, QARepVGGV2_B1g2, QARepVGGV2_B1g4, QARepVGGV2_D2se, identityformer_s12, identityformer_s24, identityformer_s36, 
-                   identityformer_m36, identityformer_m48, randformer_s12, randformer_s24, randformer_s36, randformer_m36, randformer_m48, poolformerv2_s12, poolformerv2_s24, poolformerv2_s36, 
-                   poolformerv2_m36, poolformerv2_m48, convformer_s18, convformer_s36, convformer_m36, convformer_b36, caformer_s18, caformer_s36, caformer_m36, caformer_b36, iformer_small, 
-                   iformer_base, iformer_large, van_b0, van_b1, van_b2, van_b3, van_b4, van_b5, van_b6, vheat_tiny, vheat_small, vheat_base,  vHeat_MoE_t, vHeat_MoE_s, vHeat_MoE_b, 
-                   RepLKNet31B, RepLKNet31L, RepLKNetXL, LSNet_T, LSNet_S, LSNet_B, StripNet_tiny, StripNet_small, transxnet_tiny, transxnet_small, transxnet_base, parcnetv2_xt, parcnetv2_tiny, 
-                   parcnetv2_small, parcnetv2_base, MALA_T, MALA_S, MALA_B, MALA_L, mpvit_tiny, mpvit_xsmall, mpvit_small, mpvit_base, uninext_t, uninext_s, uninext_b, stvit_small, stvit_base, 
-                   stvit_large, fat_b0, fat_b1, fat_b2, fat_b3, debi_tiny, debi_small, debi_base, maxvit_tiny, maxvit_small, maxvit_base, maxvit_large, scalable_vit_s, scalable_vit_b, scalable_vit_l, 
-                   rest_lite, rest_small, rest_base, rest_large, restv2_tiny, restv2_small, restv2_base, restv2_large, medformer_tiny, medformer_small, medformer_base, tinyvim_s, tinyvim_b, tinyvim_l, 
-                   mamba_vision_T, mamba_vision_T2, mamba_vision_S, mamba_vision_B, mamba_vision_L, mamba_vision_L2, flash_intern_image_t, flash_intern_image_s, flash_intern_image_b, dsan_t, dsan_s, dsan_b,
-                   tiny_vit_5m, tiny_vit_11m, tiny_vit_21m, vssd_micro_e300, vssd_tiny_e300, vssd_small_e300, vssd_base_e300, transnext_micro, transnext_tiny, transnext_small, transnext_base,
-                   sparx_mamba_t, sparx_mamba_s, sparx_mamba_b, groupmamba_tiny, groupmamba_small, groupmamba_base, partialnet_s, partialnet_m, partialnet_l, MobileMamba_T2, MobileMamba_T4, MobileMamba_S6, 
-                   MobileMamba_B1, MobileMamba_B2, MobileMamba_B4, vcmamba_efficientformer_s, vcmamba_efficientformer_m, vcmamba_efficientformer_b, defm_tiny, defm_small, defm_base, waveformer_tiny, 
-                   waveformer_small, waveformer_base, faster_vit_0, faster_vit_1, faster_vit_2, faster_vit_3, faster_vit_4, faster_vit_5, faster_vit_6, SwinTransformer_RoPE_Tiny, SwinTransformer_RoPE_Tiny_c24, 
-                   SwinTransformer_RoPE_Small, SwinTransformer_RoPE_Base, SwinTransformer_RoPE_Large, SwinTransformer_ViT5_Tiny, SwinTransformer_ViT5_Small, SwinTransformer_ViT5_Base, SwinTransformer_ViT5_Large,
-                   efficientMod_xxs, efficientMod_xs, efficientMod_s, efficientMod_s_Conv, repnext_m0, repnext_m1, repnext_m2, repnext_m3, repnext_m4, repnext_m5, repnext_attnres_m0, repnext_attnres_m1, 
-                   repnext_attnres_m2, repnext_attnres_m3, repnext_attnres_m4, repnext_attnres_m5, h_vittt_tiny, h_vittt_small, h_vittt_base, microvit_1, microvit_2, microvit_3, microvitv2_1, microvitv2_2, 
-                   microvitv2_2_mdta, microvitv2_3, cpubone_nano, cpubone_t0, cpubone_s0, cpubone_s1, cpubone_b0, cpubone_b1, cpubone_b15, cpubone_b2, cpubone_b25, cpubone_b3, cpubone_b4, cpubone_b5,
-                   cpubone_nano_blockattnres, cpubone_t0_blockattnres, cpubone_s0_blockattnres, cpubone_s1_blockattnres, cpubone_b0_blockattnres, cpubone_b1_blockattnres, cpubone_b15_blockattnres, 
-                   cpubone_b2_blockattnres, cpubone_b25_blockattnres, cpubone_b3_blockattnres, cpubone_b4_blockattnres, cpubone_b5_blockattnres, cpubone_nano_fullattnres, cpubone_t0_fullattnres, 
-                   cpubone_s0_fullattnres, cpubone_s1_fullattnres, cpubone_b0_fullattnres, cpubone_b1_fullattnres, cpubone_b15_fullattnres, cpubone_b2_fullattnres, cpubone_b25_fullattnres, 
-                   cpubone_b3_fullattnres, cpubone_b4_fullattnres, cpubone_b5_fullattnres, a2mamba_n, a2mamba_t, a2mamba_s, a2mamba_b, a2mamba_l}:
+                    MobileNetV1, MobileNetV2_n, MobileNetV2_s, MobileNetV2_m, MobileNetV3_large_n, MobileNetV3_large_s, 
+                    MobileNetV3_large_m, MobileNetV3_small_n, MobileNetV3_small_s, MobileNetV3_small_m, mobile_vit_xx_small, mobile_vit_x_small, mobile_vit_small,
+                    MobileNetV4ConvLarge, MobileNetV4ConvSmall, MobileNetV4ConvMedium, MobileNetV4HybridMedium, MobileNetV4HybridLarge,
+                    mobile_vit2_xx_small, efficient, efficientnet_v2, Ghostnetv1, GhostNetV2, convnext_tiny, convnext_small, convnext_base, convnext_large, convnext_xlarge, 
+                    convnextv2_atto, convnextv2_femto, convnext_pico, convnextv2_nano, convnextv2_tiny, convnextv2_base, convnextv2_large, convnextv2_huge, 
+                    EfficientViT_M0, EfficientViT_M1, EfficientViT_M2, EfficientViT_M3, EfficientViT_M4, EfficientViT_M5, efficientvit_backbone_b0, 
+                    efficientvit_backbone_b1, efficientvit_backbone_b2, efficientvit_backbone_b3, repvit_m0_6, repvit_m0_9, repvit_m1_0, 
+                    repvit_m1_1, repvit_m1_5, repvit_m2_3, starnet_s050, starnet_s100, starnet_s150, starnet_s1, starnet_s2, starnet_s3, starnet_s4,
+                    fasternet_t0, fasternet_t1, fasternet_t2, fasternet_s, fasternet_m, fasternet_l, unireplknet_a, unireplknet_f, unireplknet_p, unireplknet_n, unireplknet_t, 
+                    unireplknet_s, unireplknet_b, unireplknet_l, unireplknet_xl, LSKNET_T, LSKNET_S, moganet_xtiny, moganet_tiny, moganet_small, moganet_base, moganet_large, moganet_xlarge,
+                    mspanet50, mspanet101, vanillanet_5, vanillanet_6, vanillanet_7, vanillanet_8, vanillanet_9, vanillanet_10, vanillanet_11, vanillanet_12, 
+                    vanillanet_13, vanillanet_13_x1_5, vanillanet_13_x1_5_ada_pool, mambaout_femto, mambaout_kobe, mambaout_tiny, mambaout_small, mambaout_base,
+                    RMT_T, RMT_S, RMT_B, RMT_L, revcol_tiny, revcol_small, revcol_base, revcol_large, revcol_xlarge, SwinTransformer_Tiny, SwinTransformer_Tiny_c24, SwinTransformer_Small, 
+                    SwinTransformer_Base, SwinTransformer_Large, SwinTransformer_mona_Tiny, SwinTransformer_mona_Small, SwinTransformer_mona_Base, SwinTransformer_mona_Large, 
+                    swin_transformer_v2_t, swin_transformer_v2_s, swin_transformer_v2_b, swin_transformer_v2_l, swin_transformer_v2_h, swin_transformer_v2_g, SlabSwinTransformer_T, SlabSwinTransformer_S, 
+                    SlabSwinTransformer_B, EMO_1M, EMO_2M, EMO_5M, EMO_6M, EMO2_1M_k5_hybrid, EMO2_1M_k5_hybrid_256, EMO2_1M_k5_hybrid_512, EMO2_2M_k5_hybrid, EMO2_2M_k5_hybrid_256, EMO2_2M_k5_hybrid_512, 
+                    EMO2_5M_k5_hybrid, EMO2_5M_k5_hybrid_256, EMO2_5M_k5_hybrid_512, EMO2_20M_k5_hybrid, EMO2_20M_k5_hybrid_256, EMO2_50M_k5_hybrid, ShuffleNetG1, ShuffleNetG2, ShuffleNetG3, ShuffleNetG4, 
+                    ShuffleNetG8, shufflenetv2_05, shufflenetv2_10, shufflenetv2_15, shufflenetv2_20, VGG11, VGG13, VGG16, VGG19, ResNet18, ResNet34, ResNet50, ResNet101, ResNet152, resnet18_moe, resnet34_moe, 
+                    resnet50_moe, resnet101_moe, resnet152_moe, overlock_xt, overlock_t, overlock_s, overlock_b, rdnet_tiny, rdnet_small, rdnet_base, rdnet_large, smt_t, smt_s, smt_b, smt_l, GroupMixFormerMiny, 
+                    GroupMixFormerTiny, GroupMixFormerSmall, GroupMixFormerBase, GroupMixFormerLarge, pola_pvt_tiny, pola_pvt_small, pola_pvt_medium, pola_pvt_large, nextvit_small, nextvit_base, nextvit_large, 
+                    focalnet_tiny_srf, focalnet_tiny_lrf, focalnet_small_srf, focalnet_small_lrf, focalnet_base_srf, focalnet_base_lrf, focalnet_large_fl3, focalnet_large_fl4, focalnet_xlarge_fl3, focalnet_xlarge_fl4, 
+                    focalnet_huge_fl3, focalnet_huge_fl4, poolformer_s12, poolformer_s24, poolformer_s36, poolformer_m48, poolformer_m36, inceptionnext_tiny, inceptionnext_small, inceptionnext_base, inceptionnext_base_384,
+                    fastvit_t8, fastvit_t12, fastvit_s12, fastvit_sa12, fastvit_sa24, fastvit_sa36, fastvit_ma36, NFNetF0, NFNetF1, NFNetF2, NFNetF3, NFNetF4, NFNetF5, NFNetF6, NFNetF7,
+                    DFormerv2_S, DFormerv2_B, DFormerv2_L, dfformer_s18, dfformer_s36, dfformer_m36, dfformer_b36, gfformer_s18, cdfformer_s18, cdfformer_s36, cdfformer_m36, cdfformer_b36, 
+                    dfformer_s18_gelu, dfformer_s18_relu, dfformer_s18_k2, dfformer_s18_d8, dfformer_s18_afno, GhostNet_1_0, epsanet50, epsanet101, GhostNet_Reparam,
+                    efficientformerv2_s0, efficientformerv2_s1, efficientformerv2_s2, efficientformerv2_l, EdgeVitXXS, EdgeVitXS, EdgeVitS, sa_resnet50, sa_resnet101, sa_resnet152, 
+                    GreedyViG_S, GreedyViG_M, GreedyViG_B, mobilevigv2_ti, mobilevigv2_s, mobilevigv2_m, mobilevigv2_b, uniformer_light_xxs, uniformer_light_xs, 
+                    SwiftFormer_XS, SwiftFormer_S, SwiftFormer_L1, SwiftFormer_L3, pvtv2_b0, pvtv2_b1, pvtv2_b2, pvtv2_b2_li, pvtv2_b3, pvtv2_b4, pvtv2_b5, slab_pvt_v2_b0, slab_pvt_v2_b1, 
+                    slab_pvt_v2_b2, slab_pvt_v2_b2_li, slab_pvt_v2_b3, slab_pvt_v2_b4, slab_pvt_v2_b5, conv2former_n, conv2former_t, conv2former_s, conv2former_b, conv2former_b_22k, 
+                    conv2former_l, LWGANet_L0_1242_e32_k11_GELU, LWGANet_L1_1242_e64_k11_GELU, LWGANet_L2_1442_e96_k11_ReLU, hornet_tiny_7x7, hornet_tiny_gf, hornet_small_7x7, hornet_small_gf, 
+                    hornet_base_7x7, hornet_base_gf, hornet_base_gf_img384, hornet_large_7x7, hornet_large_gf, hornet_large_gf_img384, EfficientViM_M1, EfficientViM_M2, 
+                    EfficientViM_M3, EfficientViM_M4, SHViT_S1, SHViT_S2, SHViT_S3, SHViT_S4, RCViT_XS, RCViT_S, RCViT_M, RCViT_T, gc_vit_xxtiny, gc_vit_xtiny, 
+                    gc_vit_tiny, gc_vit_tiny2, gc_vit_small, gc_vit_small2, gc_vit_base, gc_vit_large, gc_vit_large_224_21k, gc_vit_large_384_21k, gc_vit_large_512_21k, 
+                    convit_tiny_backbone, convit_small_backbone, convit_base_backbone, RepVGG_A0, RepVGG_A1, RepVGG_A2, RepVGG_B0, RepVGG_B1, RepVGG_B1g2, RepVGG_B1g4, RepVGG_B2, RepVGG_B2g2, 
+                    RepVGG_B2g4, RepVGG_B3, RepVGG_B3g2, RepVGG_B3g4, RepVGG_D2se, orthonet34, orthonet50, orthonet101, orthonet152, decouplenet_d0, decouplenet_d1, decouplenet_d2, 
+                    sbcformer_xs, sbcformer_s, sbcformer_b, sbcformer_l, fanet_tiny, fanet_small, cosnet_tiny, cosnet_small, cosnet_base, wtconvnext_tiny, wtconvnext_small, wtconvnext_base, 
+                    wtconvnext_large, wtconvnext_xlarge, MLLA_Tiny, MLLA_Small, MLLA_Base, pkinet_t, pkinet_s, pkinet_b, glnet_stl, glnet_stl_paramslot, glnet_4g, glnet_9g, glnet_16g,
+                    RAVLT_T, RAVLT_S, RAVLT_B, RAVLT_L, slak_tiny, slak_small, slak_base, slak_large, svt_s, svt_b, svt_l, EViT_Tiny, EViT_Small, EViT_Base, EViT_Large, uni_resnet50, 
+                    uni_resnet101, sgformer_s, sgformer_m, sgformer_b, spanet_s, spanet_m, spanet_mx, spanet_b, spanet_bx, kw_resnet18, kw_resnet50, StripMLPNet_LightTiny, StripMLPNet_Tiny, 
+                    StripMLPNet_Small, StripMLPNet_Base, QARepVGG_A0, QARepVGGV1_A0, QARepVGGV2_A0, QARepVGGV2_A0_d01, QARepVGGV2_A0_DW, QARepVGGV6_A0, QARepVGG_A0_ReLU6, QARepVGGV2_A0_PReLU, 
+                    QARepVGGV2_A1, QARepVGGV2_A2, QARepVGGV2_B0, QARepVGGV2_B1, QARepVGGV2_B1g2, QARepVGGV2_B1g4, QARepVGGV2_D2se, identityformer_s12, identityformer_s24, identityformer_s36, 
+                    identityformer_m36, identityformer_m48, randformer_s12, randformer_s24, randformer_s36, randformer_m36, randformer_m48, poolformerv2_s12, poolformerv2_s24, poolformerv2_s36, 
+                    poolformerv2_m36, poolformerv2_m48, convformer_s18, convformer_s36, convformer_m36, convformer_b36, caformer_s18, caformer_s36, caformer_m36, caformer_b36, iformer_small, 
+                    iformer_base, iformer_large, van_b0, van_b1, van_b2, van_b3, van_b4, van_b5, van_b6, vheat_tiny, vheat_small, vheat_base,  vHeat_MoE_t, vHeat_MoE_s, vHeat_MoE_b, 
+                    RepLKNet31B, RepLKNet31L, RepLKNetXL, LSNet_T, LSNet_S, LSNet_B, StripNet_tiny, StripNet_small, transxnet_tiny, transxnet_small, transxnet_base, parcnetv2_xt, parcnetv2_tiny, 
+                    parcnetv2_small, parcnetv2_base, MALA_T, MALA_S, MALA_B, MALA_L, mpvit_tiny, mpvit_xsmall, mpvit_small, mpvit_base, uninext_t, uninext_s, uninext_b, stvit_small, stvit_base, 
+                    stvit_large, fat_b0, fat_b1, fat_b2, fat_b3, debi_tiny, debi_small, debi_base, maxvit_tiny, maxvit_small, maxvit_base, maxvit_large, scalable_vit_s, scalable_vit_b, scalable_vit_l, 
+                    rest_lite, rest_small, rest_base, rest_large, restv2_tiny, restv2_small, restv2_base, restv2_large, medformer_tiny, medformer_small, medformer_base, tinyvim_s, tinyvim_b, tinyvim_l, 
+                    mamba_vision_T, mamba_vision_T2, mamba_vision_S, mamba_vision_B, mamba_vision_L, mamba_vision_L2, flash_intern_image_t, flash_intern_image_s, flash_intern_image_b, dsan_t, dsan_s, dsan_b,
+                    tiny_vit_5m, tiny_vit_11m, tiny_vit_21m, vssd_micro_e300, vssd_tiny_e300, vssd_small_e300, vssd_base_e300, transnext_micro, transnext_tiny, transnext_small, transnext_base,
+                    sparx_mamba_t, sparx_mamba_s, sparx_mamba_b, groupmamba_tiny, groupmamba_small, groupmamba_base, partialnet_s, partialnet_m, partialnet_l, MobileMamba_T2, MobileMamba_T4, MobileMamba_S6, 
+                    MobileMamba_B1, MobileMamba_B2, MobileMamba_B4, vcmamba_efficientformer_s, vcmamba_efficientformer_m, vcmamba_efficientformer_b, defm_tiny, defm_small, defm_base, waveformer_tiny, 
+                    waveformer_small, waveformer_base, faster_vit_0, faster_vit_1, faster_vit_2, faster_vit_3, faster_vit_4, faster_vit_5, faster_vit_6, SwinTransformer_RoPE_Tiny, SwinTransformer_RoPE_Tiny_c24, 
+                    SwinTransformer_RoPE_Small, SwinTransformer_RoPE_Base, SwinTransformer_RoPE_Large, SwinTransformer_ViT5_Tiny, SwinTransformer_ViT5_Small, SwinTransformer_ViT5_Base, SwinTransformer_ViT5_Large,
+                    efficientMod_xxs, efficientMod_xs, efficientMod_s, efficientMod_s_Conv, repnext_m0, repnext_m1, repnext_m2, repnext_m3, repnext_m4, repnext_m5, repnext_attnres_m0, repnext_attnres_m1, 
+                    repnext_attnres_m2, repnext_attnres_m3, repnext_attnres_m4, repnext_attnres_m5, h_vittt_tiny, h_vittt_small, h_vittt_base, microvit_1, microvit_2, microvit_3, microvitv2_1, microvitv2_2, 
+                    microvitv2_2_mdta, microvitv2_3, cpubone_nano, cpubone_t0, cpubone_s0, cpubone_s1, cpubone_b0, cpubone_b1, cpubone_b15, cpubone_b2, cpubone_b25, cpubone_b3, cpubone_b4, cpubone_b5,
+                    cpubone_nano_blockattnres, cpubone_t0_blockattnres, cpubone_s0_blockattnres, cpubone_s1_blockattnres, cpubone_b0_blockattnres, cpubone_b1_blockattnres, cpubone_b15_blockattnres, 
+                    cpubone_b2_blockattnres, cpubone_b25_blockattnres, cpubone_b3_blockattnres, cpubone_b4_blockattnres, cpubone_b5_blockattnres, cpubone_nano_fullattnres, cpubone_t0_fullattnres, 
+                    cpubone_s0_fullattnres, cpubone_s1_fullattnres, cpubone_b0_fullattnres, cpubone_b1_fullattnres, cpubone_b15_fullattnres, cpubone_b2_fullattnres, cpubone_b25_fullattnres, 
+                    cpubone_b3_fullattnres, cpubone_b4_fullattnres, cpubone_b5_fullattnres, a2mamba_n, a2mamba_t, a2mamba_s, a2mamba_b, a2mamba_l, vit5_tiny, vit5_small, vit5_base, vit5_large, vit5_xlarge,
+                    vit5_attnres_tiny, vit5_attnres_small, vit5_attnres_base, vit5_attnres_large, vit5_attnres_xlarge, pkinetv2_t, pkinetv2_s, pkinetv2_s_branchsqrt5}:
             m = m(*args)
             c2 = m.width_list 
             backbone = True
@@ -3767,59 +3913,29 @@ def parse_model(d, ch, verbose=True):
             m_.backbone = True
         else:
             m_ = torch.nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)  # module
-            
-            # Inject MoE hyperparameters from global config into MoE modules
-            # This bridges the gap between YAML config (moe_balance_loss, etc.)
-            # and module constructor defaults (balance_loss_coeff, etc.)
-            _moe_cfg = d.get("moe_config", {})
-            if _moe_cfg:
-                for sub_m in (m_.modules() if hasattr(m_, 'modules') else []):
-                    if hasattr(sub_m, 'balance_loss_coeff') and 'balance_loss_coeff' in _moe_cfg:
-                        sub_m.balance_loss_coeff = _moe_cfg['balance_loss_coeff']
-                    if hasattr(sub_m, 'router_z_loss_coeff') and 'router_z_loss_coeff' in _moe_cfg:
-                        sub_m.router_z_loss_coeff = _moe_cfg['router_z_loss_coeff']
-                    if hasattr(sub_m, 'routing') and hasattr(sub_m.routing, 'noise_std') and 'noise_std' in _moe_cfg:
-                        sub_m.routing.noise_std = _moe_cfg['noise_std']
-                    if hasattr(sub_m, 'routing') and hasattr(sub_m.routing, 'temperature') and 'temperature' in _moe_cfg:
-                        sub_m.routing.temperature = _moe_cfg['temperature']
-                    if hasattr(sub_m, 'weight_threshold') and 'weight_threshold' in _moe_cfg:
-                        sub_m.weight_threshold = _moe_cfg['weight_threshold']
-                    # Propagate to internal MoELoss if present
-                    if hasattr(sub_m, 'moe_loss_fn'):
-                        if 'balance_loss_coeff' in _moe_cfg:
-                            sub_m.moe_loss_fn.balance_loss_coeff = _moe_cfg['balance_loss_coeff']
-                        if 'router_z_loss_coeff' in _moe_cfg:
-                            sub_m.moe_loss_fn.z_loss_coeff = _moe_cfg['router_z_loss_coeff']
-                 
-            t = str(m)[8:-2].replace('__main__.', '')  # module type
+
+        t = str(m)[8:-2].replace("__main__.", "")  # module type
         m_.np = sum(x.numel() for x in m_.parameters())  # number params
         m_.i, m_.f, m_.type = i + 4 if backbone else i, f, t  # attach index, 'from' index, type
-
-        # m_ = torch.nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)  # module
-        # t = str(m)[8:-2].replace("__main__.", "")  # module type
-        # m_.np = sum(x.numel() for x in m_.parameters())  # number params
-        # m_.i, m_.f, m_.type = i, f, t  # attach index, 'from' index, type
         if not hasattr(m_, 'np'):
-                m_.np = sum(x.numel() for x in m_.parameters())
+            m_.np = sum(x.numel() for x in m_.parameters())
         if verbose:
             LOGGER.info(f"{i:>3}{f!s:>20}{n_:>3}{m_.np:10.0f}  {t:<45}{args!s:<30}")  # print
         save.extend(x % (i + 4 if backbone else i) for x in ([f] if isinstance(f, int) else f) if x != -1)  # append to savelist
         layers.append(m_)
         if i == 0:
             ch = []
-            
         if isinstance(c2, list) and m not in {CBLinear, }:
             ch.extend(c2)
             for _ in range(5 - len(ch)):
                 ch.insert(0, 0)
         else:
             ch.append(c2)
-        # ch.append(c2)
     return torch.nn.Sequential(*layers), sorted(save)
 
 
 def yaml_model_load(path):
-    """Load a YOLOv8 model from a YAML file.
+    """Load a YOLO model from a YAML file.
 
     Args:
         path (str | Path): Path to the YAML file.
@@ -3828,7 +3944,7 @@ def yaml_model_load(path):
         (dict): Model dictionary.
     """
     path = Path(path)
-    if path.stem in (f"yolov{d}{x}6" for x in "ntsmblx" for d in (5, 8)):
+    if path.stem in (f"yolov{d}{x}6" for x in "nsmlx" for d in (5, 8)):
         new_stem = re.sub(r"(\d+)([ntsmblx])6(.+)?$", r"\1\2-p6\3", path.stem)
         LOGGER.warning(f"Ultralytics YOLO P6 models now use -p6 suffix. Renaming {path.stem} to {new_stem}.")
         path = path.with_name(new_stem + path.suffix)
@@ -3848,7 +3964,7 @@ def guess_model_scale(model_path):
         model_path (str | Path): The path to the YOLO model's YAML file.
 
     Returns:
-        (str): The size character of the model's scale (n, s, m, l, or x).
+        (str): The size character of the model's scale (n, s, m, l, or x), or empty string if not found.
     """
     try:
         return re.search(r"yolo(e-)?[v]?\d+([ntsmblx])", Path(model_path).stem).group(2)
@@ -3860,7 +3976,7 @@ def guess_model_task(model):
     """Guess the task of a PyTorch model from its architecture or configuration.
 
     Args:
-        model (torch.nn.Module | dict): PyTorch model or model configuration in YAML format.
+        model (torch.nn.Module | dict | str | Path): PyTorch model, model configuration dict, or model file path.
 
     Returns:
         (str): Task of the model ('detect', 'segment', 'classify', 'pose', 'obb', 'semantic').
@@ -3897,7 +4013,7 @@ def guess_model_task(model):
         for m in model.modules():
             if isinstance(m, SemanticSegment):
                 return "semantic"
-            if isinstance(m, (Segment, MAFSegment, ISegment, YOLOESegment, AttnResSegment)):
+            elif isinstance(m, (Segment, MAFSegment, ISegment, YOLOESegment, AttnResSegment)):
                 return "segment"
             elif isinstance(m, Classify):
                 return "classify"
@@ -3913,7 +4029,7 @@ def guess_model_task(model):
         model = Path(model)
         if "-sem" in model.stem or "semantic" in model.parts:
             return "semantic"
-        if "-seg" in model.stem or "segment" in model.parts:
+        elif "-seg" in model.stem or "segment" in model.parts:
             return "segment"
         elif "-cls" in model.stem or "classify" in model.parts:
             return "classify"
@@ -3927,6 +4043,6 @@ def guess_model_task(model):
     # Unable to determine task from model
     LOGGER.warning(
         "Unable to automatically guess model task, assuming 'task=detect'. "
-        "Explicitly define task for your model, i.e. 'task=detect', 'segment', 'classify','pose' or 'obb'."
+        "Explicitly define task for your model, i.e. 'task=detect', 'segment', 'classify', 'pose', 'obb' or 'semantic'."
     )
     return "detect"  # assume detect

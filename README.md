@@ -7,7 +7,7 @@
 -- 安裝補充相依套件：
   ```powershell
   # 安裝專案附帶的 wheel
-  pip install Install_Dependencies\ultralytics-8.4.6.18.127-py3-none-any.whl
+  pip install Install_Dependencies\ultralytics-8.4.101.16.140-py3-none-any.whl
   # A2Mamba 依賴
   pip install Install_Dependencies\selective_scan_rh-0.0.0-cp311-cp311-linux_x86_64.whl
   https://github.com/SHI-Labs/NATTEN/releases/download/v0.21.1/natten-0.21.1+torch280cu128-cp311-cp311-linux_x86_64.
@@ -30,5 +30,7 @@
 > - 本 Repo 為 [ultralytics_pro](https://github.com/Chriz122/ultralytics_pro) 的 Linux 版本，建議於 Linux／WSL 環境執行，並支援 Mamba 系列等模型架構。
 
 > [!TIP]
+> ## 可參考 RTDETRv4_ULTRALYTICS_GUIDE.md 使用蒸餾說明
+> 可以參考 [TDETRv4_ULTRALYTICS_GUIDE.md](https://github.com/Chriz122/ultralytics_ultra/blob/main/TDETRv4_ULTRALYTICS_GUIDE.md) 。
 > ## 可搭配 YOLO_tools 的使用說明
 > 可以搭配 [YOLO_tools](https://github.com/Chriz122/YOLO_tools) 的 toolbox 訓練、標註處理、評估等工作。

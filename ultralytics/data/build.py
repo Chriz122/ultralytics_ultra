@@ -52,8 +52,9 @@ class InfiniteDataLoader(dataloader.DataLoader):
 
     Methods:
         __len__: Return the length of the batch sampler's sampler.
-        __iter__: Create a sampler that repeats indefinitely.
+        __iter__: Yield batches from the underlying iterator.
         __del__: Ensure workers are properly terminated.
+        close: Gracefully shut down persistent workers when the DataLoader is no longer needed.
         reset: Reset the iterator, useful when modifying dataset settings during training.
 
     Examples:
@@ -84,17 +85,21 @@ class InfiniteDataLoader(dataloader.DataLoader):
     def __del__(self):
         """Ensure that workers are properly terminated when the DataLoader is deleted."""
         try:
-            if not hasattr(self.iterator, "_workers"):
-                return
-            for w in self.iterator._workers:  # force terminate
+            for w in getattr(self.iterator, "_workers", ()):  # force terminate
                 if w.is_alive():
                     w.terminate()
-            self.iterator._shutdown_workers()  # cleanup
+            self.close()
         except Exception:
             pass
 
+    def close(self):
+        """Shut down persistent workers, unregistering them from torch's SIGCHLD watchdog before interpreter exit."""
+        if hasattr(self.iterator, "_workers"):
+            self.iterator._shutdown_workers()  # joins workers and calls torch._C._remove_worker_pids
+
     def reset(self):
         """Reset the iterator to allow modifications to the dataset during training."""
+        self.close()  # free old worker pipes before creating new iterator
         self.iterator = self._get_iterator()
 
 
@@ -105,7 +110,7 @@ class _RepeatSampler:
     dataset without recreating the sampler.
 
     Attributes:
-        sampler (Dataset.sampler): The sampler to repeat.
+        sampler (torch.utils.data.Sampler): The sampler to repeat.
     """
 
     def __init__(self, sampler: Any):
@@ -133,7 +138,7 @@ class ContiguousDistributedSampler(torch.utils.data.Sampler):
     Args:
         dataset (Dataset): Dataset to sample from. Must implement __len__.
         num_replicas (int, optional): Number of distributed processes. Defaults to world size.
-        batch_size (int, optional): Batch size used by dataloader. Defaults to dataset batch size.
+        batch_size (int, optional): Batch size used by dataloader. Defaults to dataset.batch_size or 1.
         rank (int, optional): Rank of current process. Defaults to current rank.
         shuffle (bool, optional): Whether to shuffle indices within each rank's chunk. Defaults to False. When True,
             shuffling is deterministic and controlled by set_epoch() for reproducibility.
@@ -218,61 +223,6 @@ class ContiguousDistributedSampler(torch.utils.data.Sampler):
             epoch (int): Epoch number to use as the random seed for shuffling.
         """
         self.epoch = epoch
-
-
-class AFSSSampler(torch.utils.data.Sampler):
-    """單卡訓練用的 AFSS 動態 Sampler"""
-    def __init__(self, dataset, shuffle=True):
-        self.dataset = dataset
-        self.shuffle = shuffle
-        self.active_indices = list(range(len(dataset)))
-        self.epoch = 0
-
-    def set_indices(self, indices):
-        self.active_indices = indices
-
-    def set_epoch(self, epoch):
-        self.epoch = epoch
-
-    def __iter__(self):
-        if self.shuffle:
-            g = torch.Generator()
-            g.manual_seed(self.epoch)
-            indices = [self.active_indices[i] for i in torch.randperm(len(self.active_indices), generator=g).tolist()]
-        else:
-            indices = self.active_indices.copy()
-        return iter(indices)
-
-    def __len__(self):
-        return len(self.active_indices)
-
-
-class AFSSDistributedSampler(torch.utils.data.DistributedSampler):
-    """多卡 DDP 訓練用的 AFSS 動態 Sampler"""
-    def __init__(self, dataset, num_replicas=None, rank=None, shuffle=True):
-        super().__init__(dataset, num_replicas=num_replicas, rank=rank, shuffle=shuffle)
-        self.active_indices = list(range(len(dataset)))
-
-    def set_indices(self, indices):
-        self.active_indices = indices
-        self.num_samples = math.ceil(len(self.active_indices) / self.num_replicas)
-        self.total_size = self.num_samples * self.num_replicas
-
-    def __iter__(self):
-        if self.shuffle:
-            g = torch.Generator()
-            g.manual_seed(self.epoch)
-            indices = [self.active_indices[i] for i in torch.randperm(len(self.active_indices), generator=g).tolist()]
-        else:
-            indices = self.active_indices.copy()
-        # Padding to make it evenly divisible
-        indices += indices[:(self.total_size - len(indices))]
-        # Subsample for this specific rank
-        indices = indices[self.rank:self.total_size:self.num_replicas]
-        return iter(indices)
-
-    def __len__(self):
-        return self.num_samples
 
 
 def seed_worker(worker_id: int) -> None:
@@ -370,12 +320,12 @@ def build_dataloader(
     drop_last: bool = False,
     pin_memory: bool = True,
 ) -> InfiniteDataLoader:
-    """Create and return an InfiniteDataLoader or DataLoader for training or validation.
+    """Create and return an InfiniteDataLoader for training or validation.
 
     Args:
         dataset (Dataset): Dataset to load data from.
         batch (int): Batch size for the dataloader.
-        workers (int): Number of worker threads for loading data.
+        workers (int): Number of worker processes for data loading.
         shuffle (bool, optional): Whether to shuffle the dataset.
         rank (int, optional): Process rank in distributed training. -1 for single-GPU training.
         drop_last (bool, optional): Whether to drop the last incomplete batch.
@@ -389,27 +339,22 @@ def build_dataloader(
         >>> dataset = YOLODataset(...)
         >>> dataloader = build_dataloader(dataset, batch=16, workers=4, shuffle=True)
     """
-    batch = min(batch, len(dataset))
+    dataset_len = len(dataset)
+    batch = min(batch, dataset_len)
+    sampler = (
+        None
+        if rank == -1
+        else distributed.DistributedSampler(dataset, shuffle=shuffle)
+        if shuffle
+        else ContiguousDistributedSampler(dataset)
+    )
+    samples = len(sampler) if sampler is not None else dataset_len
+    drop_last = drop_last and bool(batch) and dataset_len % batch != 0
+    batches = (samples // batch if drop_last else math.ceil(samples / batch)) if batch else 0
     nd = torch.cuda.device_count()  # number of CUDA devices
-    nw = min(os.cpu_count() // max(nd, 1), workers)  # number of workers
-
-    # === 新增/修改：套用 AFSS Sampler ===
-    # 若為 train mode 則套用 AFSS Sampler
-    if getattr(dataset, "augment", False):  # train dataset typically has augment=True
-        if rank == -1:
-            sampler = AFSSSampler(dataset, shuffle=shuffle)
-        else:
-            sampler = AFSSDistributedSampler(dataset, num_replicas=nd, rank=rank, shuffle=shuffle)
-    else:
-        # 原本驗證集的邏輯
-        sampler = (
-            None
-            if rank == -1
-            else distributed.DistributedSampler(dataset, shuffle=shuffle)
-            if shuffle
-            else ContiguousDistributedSampler(dataset)
-        )
-        
+    # Do not create more worker processes than final loader batches. Single-batch loaders run in-process to avoid
+    # persistent DataLoader worker pools that add overhead and can stall tiny datasets while holding CUDA context.
+    nw = min(os.cpu_count() // max(nd, 1), workers, 0 if batches <= 1 else batches)  # number of workers
     generator = torch.Generator()
     generator.manual_seed(6148914691236517205 + RANK)
     return InfiniteDataLoader(
@@ -423,7 +368,7 @@ def build_dataloader(
         collate_fn=getattr(dataset, "collate_fn", None),
         worker_init_fn=seed_worker,
         generator=generator,
-        drop_last=drop_last and len(dataset) % batch != 0,
+        drop_last=drop_last,
     )
 
 
@@ -487,7 +432,8 @@ def load_inference_source(
     """Load an inference source for object detection and apply necessary transformations.
 
     Args:
-        source (str | Path | list | tuple | torch.Tensor | PIL.Image | np.ndarray): The input source for inference.
+        source (str | int | Path | list | tuple | np.ndarray | PIL.Image | torch.Tensor): The input source for
+            inference.
         batch (int, optional): Batch size for dataloaders.
         vid_stride (int, optional): The frame interval for video sources.
         buffer (bool, optional): Whether stream frames will be buffered.

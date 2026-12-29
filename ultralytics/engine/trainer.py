@@ -313,17 +313,7 @@ class BaseTrainer:
         if isinstance(unwrap_model(self.model), DistillationModel):
             freeze_layer_names.append("teacher_model.")
         self.freeze_layer_names = freeze_layer_names
-        for k, v in self.model.named_parameters():
-            # v.register_hook(lambda x: torch.nan_to_num(x))  # NaN to 0 (commented for erratic training results)
-            if any(x in k for x in freeze_layer_names):
-                LOGGER.info(f"Freezing layer '{k}'")
-                v.requires_grad = False
-            elif not v.requires_grad and v.dtype.is_floating_point:  # only floating point Tensor can require gradients
-                LOGGER.warning(
-                    f"setting 'requires_grad=True' for frozen layer '{k}'. "
-                    "See ultralytics.engine.trainer for customization of frozen layers."
-                )
-                v.requires_grad = True
+        self._set_parameter_trainability(self.model, freeze_layer_names)
         if not any(v.requires_grad for v in self.model.parameters()):
             raise RuntimeError(
                 f"'freeze={self.args.freeze}' froze the entire model with no trainable parameters left. "
@@ -393,6 +383,27 @@ class BaseTrainer:
         self.resume_training(ckpt)
         self.scheduler.last_epoch = self.start_epoch - 1  # do not move
         self.run_callbacks("on_pretrain_routine_end")
+
+    @staticmethod
+    def _set_parameter_trainability(model: nn.Module, freeze_layer_names: list[str]) -> None:
+        """Apply user-requested freezes without reactivating module-owned permanent freezes."""
+        permanently_frozen_ids = {
+            id(parameter)
+            for module in model.modules()
+            if callable(frozen_parameters := getattr(module, "permanently_frozen_parameters", None))
+            for parameter in frozen_parameters()
+        }
+        for k, v in model.named_parameters():
+            # v.register_hook(lambda x: torch.nan_to_num(x))  # NaN to 0 (commented for erratic training results)
+            if any(x in k for x in freeze_layer_names) or id(v) in permanently_frozen_ids:
+                LOGGER.info(f"Freezing layer '{k}'")
+                v.requires_grad = False
+            elif not v.requires_grad and v.dtype.is_floating_point:  # only floating point Tensor can require gradients
+                LOGGER.warning(
+                    f"setting 'requires_grad=True' for frozen layer '{k}'. "
+                    "See ultralytics.engine.trainer for customization of frozen layers."
+                )
+                v.requires_grad = True
 
     def _do_train(self):
         """Perform the full training loop including setup, epoch iteration, validation, and final evaluation."""
@@ -876,7 +887,22 @@ class BaseTrainer:
     def optimizer_step(self):
         """Perform a single step of the training optimizer with gradient clipping and EMA update."""
         self.scaler.unscale_(self.optimizer)  # unscale gradients
-        torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=10.0)
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=float(self.args.clip_grad))
+        if getattr(self, "guard_nonfinite_gradients", False):
+            if not torch.isfinite(grad_norm):
+                # Discard the entire accumulated step, including momentum and EMA updates. unscale_ has
+                # already recorded overflows, so GradScaler can lower its scale without calling step().
+                self.optimizer.zero_grad()
+                self.scaler.update()
+                self._skipped_steps = getattr(self, "_skipped_steps", 0) + 1
+                LOGGER.warning(f"LoopDVR skipped optimizer and EMA update due to non-finite gradients ({self._skipped_steps}).")
+                if self._skipped_steps >= (16 if self.scaler.is_enabled() else 3):
+                    raise FloatingPointError(
+                        "LoopDVR gradients remain non-finite. Check weights and labels, then restart with "
+                        "amp=False optimizer=AdamW lr0=0.0001 warmup_bias_lr=0.0 clip_grad=0.1."
+                    )
+                return
+            self._skipped_steps = 0
         model = unwrap_model(self.model)
         if isinstance(model, RTDETRv4Model):
             model.collect_gam_gradient_ratio()

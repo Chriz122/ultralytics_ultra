@@ -204,6 +204,8 @@ CFG_FLOAT_KEYS = frozenset(
         "time",
         "workspace",
         "batch",
+        "clip_grad",
+        "dfine_seg_backbone_lr",
     }
 )
 CFG_FRACTION_KEYS = frozenset(
@@ -1060,7 +1062,7 @@ def entrypoint(debug: str = "") -> None:
     if "rtdetr" in stem:  # guess architecture
         from ultralytics import RTDETR
 
-        model = RTDETR(model)  # no task argument
+        model = RTDETR(model, task=task)
     elif "fastsam" in stem:
         from ultralytics import FastSAM
 

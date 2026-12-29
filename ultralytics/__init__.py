@@ -1,6 +1,6 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-__version__ = "8.4.101.16.140"
+__version__ = "8.4.101.19.166"
 
 import importlib
 import os

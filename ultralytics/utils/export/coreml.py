@@ -211,11 +211,11 @@ def torch2coreml(
     )
     if not mlmodel:
         # ML Program conversion defaults to FP16. Pin FP32 unless FP16/INT8 was requested.
-        from ultralytics.nn.modules.head import RTDETRDecoder
+        from ultralytics.nn.modules import RTDETRDecoder, RTDETRv4TaskHead
 
         if not (fp16 or weight_int8):
             convert_kwargs["compute_precision"] = ct.precision.FLOAT32
-        elif any(isinstance(m, RTDETRDecoder) for m in model.modules()):
+        elif any(isinstance(m, (RTDETRDecoder, RTDETRv4TaskHead)) for m in model.modules()):
             # RT-DETR decoder class logits and deformable-sampling indices drift in fp16; pin those op types to fp32.
             fp32_ops = {"linear", "gather", "gather_nd", "gather_along_axis"}
             convert_kwargs["compute_precision"] = ct.transform.FP16ComputePrecision(

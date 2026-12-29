@@ -1,6 +1,7 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
 import contextlib
+import math
 import pickle
 import re
 import threading
@@ -69,8 +70,12 @@ from ultralytics.nn.modules import (
     GhostBottleneck,
     GhostConv,
     HGBlock,
+    HGNetv2Stage,
+    HGNetv2Stem,
     HGStem,
+    ImageNetNormalize,  # noqa: F401 (resolved by name from model YAML in parse_model)
     ImagePoolingAttn,
+    LightlyDINOv3Backbone,  # noqa: F401 (resolved by name from model YAML in parse_model)
     Pose,
     RepC3,
     RepConv,
@@ -78,6 +83,24 @@ from ultralytics.nn.modules import (
     RepVGGDW,
     ResNetLayer,
     RTDETRDecoder,
+    LoopDVRBackbone,
+    LoopRiOv2OBBDecoder,
+    LoopRTDETRv4DetectDecoder,
+    LoopRTDETRv4PoseDecoder,
+    LoopRTDETRv4SegmentDecoder,
+    RTDETRv4Detect,  # noqa: F401 (resolved by name from model YAML in parse_model)
+    RTDETRv4DetectDecoder,
+    RTDETRv4EdgeDetect,
+    RTDETRv4EdgeDetectDecoder,
+    RTDETRv4InputProj,
+    RiOv2OBB,
+    RTDETRv4Pose,
+    RTDETRv4PoseDecoder,
+    RTDETRv4RepNCSPELAN4,
+    RTDETRv4SCDown,
+    RTDETRv4Segment,
+    RTDETRv4SegmentDecoder,
+    RTDETRv4TaskHead,
     SCDown,
     Segment,
     WorldDetect,
@@ -1199,6 +1222,8 @@ from ultralytics.nn.modules import (
     MobileMamba_Block, 
     MobileMamba_Downsample,
 )
+from ultralytics.nn.rtdetrv4 import GTRBackbone, GTRProjector, GTRSegmentDecoder, RiOv2Conv, RiOv2CSP, RiOv2OBBDecoder
+from ultralytics.nn.rtdetrv4.hgnetv2 import HGNetv2  # noqa: F401 (model YAML)
 from ultralytics.utils import (
     DEFAULT_CFG_DICT,
     LOGGER,
@@ -2078,6 +2103,26 @@ class RTDETRDetectionModel(DetectionModel):
             verbose (bool): Print additional information during initialization.
         """
         super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose)
+        self.nc = int(self.yaml["nc"])
+        for layer in self.model:
+            if isinstance(layer, (GTRBackbone, LoopDVRBackbone)):
+                for module in layer.modules():
+                    if isinstance(module, torch.nn.BatchNorm2d):
+                        module.eps, module.momentum = 1e-5, 0.1
+
+    def load_loopdvr_pretrained(self, source="auto") -> dict:
+        """Initialize only the LoopDVR backbone from a release or local state dict."""
+        from ultralytics.nn.rtdetrv4.loopdvr.pretrained import load_loopdvr_pretrained
+
+        result = load_loopdvr_pretrained(self, source)
+        LOGGER.info(f"LoopDVR backbone: loaded {result['loaded']} tensors from {result['model_id']}.")
+        return result
+
+    def load_gtr_pretrained(self, source="auto") -> dict:
+        """Load GTR Objects365 backbone or native GTRSeg COCO weights."""
+        from ultralytics.nn.rtdetrv4.gtr.pretrained import load_gtr_pretrained
+
+        return load_gtr_pretrained(self, source)
 
     def _apply(self, fn):
         """Apply a function to all tensors in the model, including decoder anchors and valid mask.
@@ -2090,12 +2135,44 @@ class RTDETRDetectionModel(DetectionModel):
         """
         self = super()._apply(fn)
         m = self.model[-1]
-        m.anchors = fn(m.anchors)
-        m.valid_mask = fn(m.valid_mask)
+        if hasattr(m, "anchors"):
+            m.anchors = fn(m.anchors)
+        if hasattr(m, "valid_mask"):
+            m.valid_mask = fn(m.valid_mask)
+        return self
+
+    def fuse(self, verbose=True):
+        """Fuse native Ultralytics layers and convert the integrated RT-DETRv4 graph for deployment."""
+        super().fuse(verbose=verbose)
+        if isinstance(self.model[-1], RTDETRv4TaskHead):
+            for module in list(self.model[:-1].modules()):
+                if hasattr(module, "convert_to_deploy"):
+                    module.convert_to_deploy()
+            self.model[-1].convert_to_deploy()
         return self
 
     def init_criterion(self):
         """Initialize the loss criterion for the RTDETRDetectionModel."""
+        if isinstance(self.model[-1], RTDETRv4TaskHead):
+            from ultralytics.nn.rtdetrv4.criteria import (
+                build_detection_criterion,
+                build_edge_detection_criterion,
+                build_pose_criterion,
+                build_segmentation_criterion,
+            )
+
+            if isinstance(self.model[-1], GTRSegmentDecoder):
+                from ultralytics.nn.rtdetrv4.gtr.criterion import GTRSegCriterion
+
+                decoder = self.model[-1].decoder
+                return GTRSegCriterion(self.nc, decoder.reg_max, decoder.group_detr)
+            if isinstance(self.model[-1], RTDETRv4Segment):
+                return build_segmentation_criterion(self.nc)
+            if isinstance(self.model[-1], RTDETRv4Pose):
+                return build_pose_criterion(self.nc, self.model[-1].kpt_shape[0])
+            if isinstance(self.model[-1], RTDETRv4EdgeDetect):
+                return build_edge_detection_criterion(self.nc)
+            return build_detection_criterion(self.nc)
         from ultralytics.models.utils.loss import RTDETRDetectionLoss
 
         return RTDETRDetectionLoss(nc=self.nc, use_vfl=True)
@@ -2111,8 +2188,11 @@ class RTDETRDetectionModel(DetectionModel):
             (torch.Tensor): Total loss value.
             (torch.Tensor): Main three losses in a tensor.
         """
-        if not hasattr(self, "criterion"):
+        if getattr(self, "criterion", None) is None:
             self.criterion = self.init_criterion()
+
+        if isinstance(self.model[-1], RTDETRv4TaskHead):
+            return self._loss_rtdetrv4(batch, preds)
 
         img = batch["img"]
         # NOTE: preprocess gt_bbox and gt_labels to list.
@@ -2146,6 +2226,91 @@ class RTDETRDetectionModel(DetectionModel):
             [loss[k].detach() for k in ["loss_giou", "loss_class", "loss_bbox"]], device=img.device
         )
 
+    def _build_rtdetrv4_targets(self, batch: dict) -> list:
+        """Convert an Ultralytics collated batch into per-image RT-DETRv4 task targets."""
+        images = batch["img"]
+        batch_idx = batch["batch_idx"].to(images.device, dtype=torch.long).view(-1)
+        labels = batch["cls"].to(images.device, dtype=torch.long).view(-1)
+        boxes = batch["bboxes"].to(images.device)
+        head = self.model[-1]
+        if isinstance(head, RiOv2OBB):
+            from ultralytics.nn.rtdetrv4.riov2_geometry import canonicalize_targets
+
+            boxes = canonicalize_targets(boxes, images.shape[-2:])
+        valid_obb = (boxes[..., 2:4] > 0).all(-1) if isinstance(head, RiOv2OBB) else None
+        masks = batch.get("masks")
+        if masks is not None:
+            masks = masks.to(images.device)
+        keypoints = batch.get("keypoints")
+        if keypoints is not None:
+            keypoints = keypoints.to(images.device)
+
+        targets = []
+        for image_index in range(images.shape[0]):
+            select = batch_idx == image_index
+            if valid_obb is not None:
+                select &= valid_obb
+            target = {"labels": labels[select], "boxes": boxes[select]}
+            if isinstance(head, (RTDETRv4Segment, GTRSegmentDecoder)):
+                if masks is None:
+                    raise KeyError("RT-DETRv4 segmentation training requires batch['masks'].")
+                model_args = getattr(self, "args", None)
+                overlap = bool(
+                    model_args.get("overlap_mask", False)
+                    if isinstance(model_args, dict)
+                    else getattr(model_args, "overlap_mask", False)
+                )
+                if overlap and masks.ndim == 3 and masks.shape[0] == images.shape[0]:
+                    count = int(select.sum())
+                    instance_ids = torch.arange(1, count + 1, device=masks.device)[:, None, None]
+                    target["masks"] = (masks[image_index][None] == instance_ids).to(images.dtype)
+                else:
+                    target["masks"] = masks[select].to(images.dtype)
+                if target["masks"].shape[0] != target["labels"].shape[0]:
+                    raise ValueError(
+                        "RT-DETR segmentation requires one independent mask per instance. Train with "
+                        "`overlap_mask=False mask_ratio=1`."
+                    )
+            elif isinstance(head, RTDETRv4Pose):
+                if keypoints is None:
+                    raise KeyError("RT-DETRv4 pose training requires batch['keypoints'].")
+                pose = keypoints[select]
+                xy = pose[..., :2].flatten(1)
+                visibility = pose[..., 2] if pose.shape[-1] > 2 else torch.ones_like(pose[..., 0])
+                target["keypoints"] = torch.cat((xy, visibility.gt(0).to(xy.dtype)), dim=1)
+                _, _, width, height = target["boxes"].unbind(-1)
+                target["area"] = (width * height * 0.53).clamp_min(1e-6)
+            targets.append(target)
+        return targets
+
+    def _loss_rtdetrv4(self, batch: dict, preds=None):
+        """Compute the native RT-DETRv4/EdgeCrafter criterion and grouped log items."""
+        targets = self._build_rtdetrv4_targets(batch)
+        if preds is None:
+            preds = self.predict(batch["img"], batch=targets)
+        raw = preds[-1] if isinstance(preds, (tuple, list)) else preds
+        losses = self.criterion(raw, targets)
+        # Summing many ordinary half-precision logits can overflow before the multiplication by zero.
+        zero = raw["pred_logits"].sum(dtype=torch.float32) * 0
+
+        def grouped(*parts: str) -> torch.Tensor:
+            values = [value for name, value in losses.items() if any(part in name for part in parts)]
+            return sum(values, zero)
+
+        box_loss = grouped("loss_bbox", "loss_giou")
+        dfine_loss = grouped("loss_fgl", "loss_ddf")
+        cls_loss = grouped("loss_mal", "loss_vfl", "loss_focal", "loss_ce")
+        head = self.model[-1]
+        if isinstance(head, RiOv2OBB):
+            loss_items = torch.stack((grouped("loss_l1", "loss_kld"), cls_loss, dfine_loss, grouped("loss_angle_fgl")))
+        elif isinstance(head, RTDETRv4Pose):
+            loss_items = torch.stack((box_loss + dfine_loss, grouped("loss_keypoints", "loss_oks"), cls_loss))
+        elif isinstance(head, (RTDETRv4Segment, GTRSegmentDecoder)):
+            loss_items = torch.stack((box_loss, cls_loss, dfine_loss, grouped("loss_mask")))
+        else:
+            loss_items = torch.stack((box_loss, cls_loss, dfine_loss))
+        return sum(losses.values(), zero), loss_items.detach()
+
     def predict(self, x, profile=False, visualize=False, batch=None, augment=False, embed=None):
         """Perform a forward pass through the model.
 
@@ -2177,8 +2342,83 @@ class RTDETRDetectionModel(DetectionModel):
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
         head = self.model[-1]
-        x = head([y[j] for j in head.f], batch)  # head inference
+        if head.f == -1:
+            head_input = x
+        elif isinstance(head.f, int):
+            head_input = y[head.f]
+        else:
+            head_input = [x if j == -1 else y[j] for j in head.f]
+        x = head(head_input, batch)  # head inference
         return x
+
+
+class RTDETRSegmentationModel(RTDETRDetectionModel):
+    """Ultralytics model wrapper for the RT-DETRv4 D-FINE-seg instance-segmentation head."""
+
+    def load_dfine_seg_pretrained(self, source="auto") -> dict:
+        """Import the scale-matched official D-FINE-seg mask, decoder, encoder, and backbone initialization."""
+        from ultralytics.nn.rtdetrv4.dfine_seg_pretrained import load_dfine_seg_pretrained
+
+        return load_dfine_seg_pretrained(self, source)
+
+
+class RTDETROBBModel(RTDETRDetectionModel):
+    """Ultralytics model wrapper for RiO-DETRv2 oriented detection."""
+
+    def __init__(self, cfg="rtdetrv4-s-obb.yaml", ch=3, nc=None, verbose=True):
+        if ch != 3:
+            raise ValueError("RiO-DETRv2 requires RGB input with three channels.")
+        super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose)
+        # DetectionModel's generic YOLO initialization changes BN hyperparameters.
+        # The published RiO-DETRv2 checkpoints were trained with PyTorch defaults.
+        for module in self.modules():
+            if isinstance(module, torch.nn.BatchNorm2d):
+                module.eps, module.momentum = 1e-5, 0.1
+
+    def init_criterion(self):
+        from ultralytics.nn.rtdetrv4.riov2_loss import RiOv2Criterion
+
+        return RiOv2Criterion(self.model[-1].decoder.reg_max)
+
+    def load_rio_obb_pretrained(self, source="auto") -> dict:
+        """Import official RiO-DETRv2 EMA detector weights."""
+        from ultralytics.nn.rtdetrv4.riov2_pretrained import load_riov2_pretrained
+
+        return load_riov2_pretrained(self, source)
+
+    def load(self, weights, verbose=True):
+        """Transfer v10 RiO weights into the equivalent YAML-visible graph by component name."""
+        source = weights["model"] if isinstance(weights, dict) else weights
+        source_head = getattr(source, "model", [None])[-1]
+        if isinstance(self.model[-1], RiOv2OBBDecoder) and type(source_head) is RiOv2OBB:
+            from ultralytics.nn.rtdetrv4.riov2_pretrained import riov2_state_keys
+
+            target_keys = riov2_state_keys(self)
+            source_keys = riov2_state_keys(source)
+            source_state, target_state = source.state_dict(), self.state_dict()
+            transfer = {
+                key: source_state[source_keys[name]]
+                for name, key in target_keys.items()
+                if name in source_keys and source_state[source_keys[name]].shape == target_state[key].shape
+            }
+            self.load_state_dict(transfer, strict=False)
+            if verbose:
+                LOGGER.info(f"Transferred {len(transfer)}/{len(target_state)} tensors from the v10 RiO-DETRv2 layout.")
+        else:
+            super().load(weights, verbose=verbose)
+
+
+class RTDETRPoseModel(RTDETRDetectionModel):
+    """Ultralytics wrapper for the RT-DETRv4 EdgeCrafter pose and D-FINE box head."""
+
+    def __init__(self, cfg="rtdetrv4-s-pose.yaml", ch=3, nc=None, data_kpt_shape=(None, None), verbose=True):
+        if not isinstance(cfg, dict):
+            cfg = yaml_model_load(cfg)
+        if any(data_kpt_shape) and list(data_kpt_shape) != list(cfg.get("kpt_shape", ())):
+            LOGGER.info(f"Overriding model.yaml kpt_shape={cfg.get('kpt_shape')} with kpt_shape={data_kpt_shape}")
+            cfg["kpt_shape"] = list(data_kpt_shape)
+        super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose)
+        self.kpt_shape = tuple(self.model[-1].kpt_shape)
 
 
 class WorldModel(DetectionModel):
@@ -2786,6 +3026,7 @@ class _SafeLoad:
         import torch.nn.modules as torch_nn
 
         import ultralytics.nn.modules as ul_nn
+        import ultralytics.nn.rtdetrv4 as ul_rtdetrv4
         import ultralytics.nn.tasks as ul_tasks
 
         allow = []
@@ -2806,6 +3047,9 @@ class _SafeLoad:
 
         _scan(torch_nn)  # PyTorch nn modules
         _scan(ul_nn)  # ultralytics block/conv/head/transformer
+        _scan(ul_rtdetrv4)  # complete RT-DETRv4/EdgeCrafter architecture and task heads
+        _scan(ul_rtdetrv4.gtr)
+        _scan(ul_rtdetrv4.loopdvr)
         _scan(ul_tasks)  # ultralytics task models
 
         # Non-nn.Module data globals in official checkpoints, incl. the pre-8.0.44 `ultralytics.yolo.utils` path.
@@ -3006,6 +3250,12 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
     model = candidate.float()  # FP32 model
 
     # Model compatibility updates
+    if type(model) is SegmentationModel and isinstance(model.model[-1], GTRSegmentDecoder):
+        # v11 could save a GTR YAML with a custom name in the YOLO segmentation wrapper.
+        model.__class__ = RTDETRSegmentationModel
+        model.nc = model.model[-1].nc
+        model.task = "segment"
+        model.criterion = None
     model.args = args  # attach args to model
     model.pt_path = str(weight)  # attach *.pt file path to model as string (avoids WindowsPath pickle issues)
     model.task = getattr(model, "task", guess_model_task(model))
@@ -3371,6 +3621,11 @@ def parse_model(d, ch, verbose=True):
             C2PSA_EMA,
             C2fMarine, 
             CoastSeaStem,
+            RTDETRv4InputProj,
+            RTDETRv4RepNCSPELAN4,
+            RTDETRv4SCDown,
+            RiOv2Conv,
+            RiOv2CSP,
             
             PatchEmbed_Faster, 
             PatchMerging_Faster,
@@ -3578,6 +3833,8 @@ def parse_model(d, ch, verbose=True):
             raise TypeError(emojis(f"ERROR ❌️ module '{m}' is not a permitted model layer under restricted loading."))
         for j, a in enumerate(args):
             if isinstance(a, str):
+                if j == 1 and m in {RiOv2OBB, RiOv2OBBDecoder, LoopRiOv2OBBDecoder} and a in RiOv2OBB.scale_configs:
+                    continue  # literal "n"/"m" scales otherwise collide with parser locals
                 with contextlib.suppress(ValueError):
                     args[j] = locals()[a] if a in locals() else ast.literal_eval(a)
         n = n_ = max(round(n * depth), 1) if n > 1 else n  # depth gain
@@ -3622,6 +3879,19 @@ def parse_model(d, ch, verbose=True):
             if m in {HGBlock, Light_HGBlock}:
                 args.insert(4, n)  # number of repeats
                 n = 1
+        elif m in {HGNetv2Stem, HGNetv2Stage}:
+            c1, c2 = ch[f], args[1]
+            args = [c1, *args]
+        elif m is LoopDVRBackbone:
+            # The three outputs are selected by ordinary Index nodes, with no virtual layer indices.
+            c2 = (args[3] if len(args) > 3 else None) or (args[0] if args else 192)
+            args = [ch[f], *args]
+        elif m is GTRBackbone:
+            c2 = args[0]
+            args = [ch[f], *args]
+        elif m is GTRProjector:
+            c2 = args[0]
+            args = [[ch[x] for x in f], *args]
         elif m is ResNetLayer:
             c2 = args[1] if args[3] else args[1] * 4
         elif m is torch.nn.BatchNorm2d:
@@ -3777,7 +4047,20 @@ def parse_model(d, ch, verbose=True):
             args.append([ch[x] for x in f])
         elif m is ImagePoolingAttn:
             args.insert(1, [ch[x] for x in f])  # channels as second arg
-        elif m is RTDETRDecoder:  # special case, channels arg must be passed in index 1
+        elif m is RTDETRDecoder or m in frozenset(
+            {
+                RTDETRv4DetectDecoder,
+                RTDETRv4EdgeDetectDecoder,
+                RTDETRv4PoseDecoder,
+                RTDETRv4SegmentDecoder,
+                GTRSegmentDecoder,
+                RiOv2OBBDecoder,
+                LoopRiOv2OBBDecoder,
+                LoopRTDETRv4DetectDecoder,
+                LoopRTDETRv4PoseDecoder,
+                LoopRTDETRv4SegmentDecoder,
+            }
+        ):  # special case, channels arg must be passed in index 1
             args.insert(1, [ch[x] for x in f])
         elif m is CBLinear:
             c2 = args[0]
@@ -3952,7 +4235,7 @@ def yaml_model_load(path):
     unified_path = re.sub(r"(\d+)([ntsmblx])(.+)?$", r"\1\3", str(path))  # i.e. yolov8x.yaml -> yolov8.yaml
     yaml_file = check_yaml(unified_path, hard=False) or check_yaml(path)
     d = YAML.load(yaml_file)  # model dict
-    d["scale"] = guess_model_scale(path)
+    d["scale"] = guess_model_scale(path) or d.get("scale", "")
     d["yaml_file"] = str(path)
     return d
 
@@ -3970,6 +4253,12 @@ def guess_model_scale(model_path):
         return re.search(r"yolo(e-)?[v]?\d+([ntsmblx])", Path(model_path).stem).group(2)
     except AttributeError:
         return ""
+    
+    
+def is_rtdetr_head(head: str | torch.nn.Module) -> bool:
+    """Identify RT-DETR decoders from model YAML names or instantiated layers."""
+    head_class = globals().get(head) if isinstance(head, str) else type(head)
+    return isinstance(head_class, type) and issubclass(head_class, (RTDETRDecoder, RTDETRv4TaskHead))
 
 
 def guess_model_task(model):
@@ -3987,7 +4276,7 @@ def guess_model_task(model):
         m = cfg["head"][-1][-2].lower()  # output module name
         if m in {"classify", "classifier", "cls", "fc"}:
             return "classify"
-        if "detect" in m:
+        if "detect" in m or m == "rtdetrdecoder":
             return "detect"
         if "semanticsegment" in m:
             return "semantic"
@@ -4019,7 +4308,7 @@ def guess_model_task(model):
                 return "classify"
             elif isinstance(m, (Pose, MAFPose, IPose, RTMOPose, RLEPose, AttnResPose)):
                 return "pose"
-            elif isinstance(m, (OBB, MAFOBB, IOBB, AttnResOBB)):
+            elif isinstance(m, (OBB, MAFOBB, IOBB, AttnResOBB, RiOv2OBB)):
                 return "obb"
             elif isinstance(m, (Detect, MAFDetect, IDetect, WorldDetect, YOLOEDetect, v10Detect, AttnResDetect)):
                 return "detect"

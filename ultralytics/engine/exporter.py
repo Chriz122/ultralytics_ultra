@@ -89,6 +89,7 @@ from ultralytics.nn.modules import (
     Pose,
     Pose26,
     RTDETRDecoder,
+    RTDETRv4TaskHead,
     Segment,
     Segment26,
     SemanticSegment,
@@ -720,7 +721,7 @@ class Exporter:
             assert not isinstance(model, ClassificationModel), "'nms=True' is not valid for classification models."
             assert not is_tf_format or TORCH_1_13, "TensorFlow exports with NMS require torch>=1.13"
             assert fmt != "onnx" or TORCH_1_13, "ONNX export with NMS requires torch>=1.13"
-            if getattr(model, "end2end", False) or isinstance(model.model[-1], RTDETRDecoder):
+            if getattr(model, "end2end", False) or isinstance(model.model[-1], (RTDETRDecoder, RTDETRv4TaskHead)):
                 LOGGER.warning("'nms=True' is not available for end2end models. Forcing 'nms=False'.")
                 self.args.nms = False
             self.args.conf = self.args.conf or 0.25  # set conf default value for nms export
@@ -802,14 +803,14 @@ class Exporter:
                     m.bake_argmax = check_version(f"tensorrt-cu{cuda_major}", ">=10.0.0") or check_version(
                         "tensorrt", ">=10.0.0"
                     )
-            if isinstance(m, (Detect, RTDETRDecoder)):  # includes all Detect subclasses like Segment, Pose, OBB
+            if isinstance(m, (Detect, RTDETRDecoder, RTDETRv4TaskHead)):
                 m.dynamic = self.args.dynamic
                 m.export = True
                 m.format = self.args.format
                 # Clamp max_det to available queries/anchors (required for TensorRT compatibility)
                 available = (
                     m.num_queries
-                    if isinstance(m, RTDETRDecoder)
+                    if isinstance(m, (RTDETRDecoder, RTDETRv4TaskHead))
                     else sum(int(self.imgsz[0] / s) * int(self.imgsz[1] / s) for s in model.stride.tolist())
                 )
                 m.max_det = min(self.args.max_det, available)
@@ -1320,7 +1321,7 @@ class Exporter:
             )
 
         # Export to ONNX
-        if isinstance(self.model.model[-1], RTDETRDecoder):
+        if isinstance(self.model.model[-1], (RTDETRDecoder, RTDETRv4TaskHead)):
             self.args.opset = self.args.opset or 19
             assert 16 <= self.args.opset <= 19, "RTDETR export requires opset>=16;<=19"
         self.args.simplify = True

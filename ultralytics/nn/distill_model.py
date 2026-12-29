@@ -20,7 +20,7 @@ from .tasks import load_checkpoint
 class FeatureHook:
     """Picklable forward hook that stores layer output into a shared dict."""
 
-    def __init__(self, feat_dict: dict, idx: int) -> None:
+    def __init__(self, feat_dict: dict, idx: int | str) -> None:
         """Initialize the hook with the shared feature dict and the layer index to store outputs under."""
         self.feat_dict = feat_dict
         self.idx = idx
@@ -85,8 +85,8 @@ class DistillationModel(nn.Module):
         self.feats_idx = self.get_distill_layers(student_model)
 
         # Hook-based feature capture: identical for teacher and student
-        self._teacher_feats: dict[int, torch.Tensor] = {}
-        self._student_feats: dict[int, torch.Tensor] = {}
+        self._teacher_feats: dict[int | str, torch.Tensor] = {}
+        self._student_feats: dict[int | str, torch.Tensor] = {}
         self._teacher_hooks: list = []
         self._student_hooks: list = []
         self._register_feature_hooks()
@@ -412,13 +412,13 @@ class RTDETRv4Model(DistillationModel):
         self.student_model = student_model
         self.feats_idx = self.get_distill_layers(student_model)
 
-        self._teacher_feats: dict[int, torch.Tensor] = {}
-        self._student_feats: dict[int, torch.Tensor] = {}
+        self._teacher_feats: dict[int | str, torch.Tensor] = {}
+        self._student_feats: dict[int | str, torch.Tensor] = {}
         self._teacher_hooks: list = []
         self._student_hooks: list = []
         self._register_feature_hooks()
 
-        aifi = student_model.model[self.feats_idx[0]]
+        aifi = self._resolve_aifi(student_model, self.feats_idx[0])
         student_dim = int(aifi.ma.embed_dim)
         teacher_dim = self._teacher_feature_dim(teacher_model)
         self.projector = nn.Linear(student_dim, teacher_dim).to(device)
@@ -459,21 +459,31 @@ class RTDETRv4Model(DistillationModel):
             raise ValueError("GAM expects percentages satisfying 0 < gam_rho - gam_delta <= gam_rho + gam_delta < 100.")
 
     @staticmethod
-    def get_distill_layers(model: nn.Module) -> list[int]:
-        """Return the last AIFI layer index, which is RT-DETRv4's F5 semantic bottleneck."""
+    def get_distill_layers(model: nn.Module) -> list[int | str]:
+        """Return the final AIFI locator, including AIFI modules nested in a composite RT-DETRv4 head."""
         indices = [i for i, module in enumerate(model.model) if isinstance(module, AIFI)]
-        if not indices:
-            raise ValueError("RT-DETRv4 DSI requires an AIFI layer. Use the provided YOLOv11-AIFI-CCFM model YAML.")
-        return [indices[-1]]
+        if indices:
+            return [indices[-1]]
+        nested = [name for name, module in model.model.named_modules() if name and isinstance(module, AIFI)]
+        if nested:
+            return [nested[-1]]
+        raise ValueError("RT-DETRv4 DSI requires an AIFI layer in the student architecture.")
+
+    @staticmethod
+    def _resolve_aifi(model: nn.Module, locator: int | str) -> AIFI:
+        """Resolve a top-level index or nested named-module path to an AIFI module."""
+        module = model.model[locator] if isinstance(locator, int) else dict(model.model.named_modules()).get(locator)
+        if not isinstance(module, AIFI):
+            raise TypeError(f"The DSI feature locator '{locator}' no longer resolves to an AIFI module.")
+        return module
 
     def _register_feature_hooks(self) -> None:
         """Capture only the student's AIFI output; the LightlyTrain teacher returns features directly."""
         self._remove_feature_hooks()
         idx = self.feats_idx[0]
-        self._clear_feature_hooks(self.student_model.model[idx])
-        self._student_hooks.append(
-            self.student_model.model[idx].register_forward_hook(FeatureHook(self._student_feats, idx))
-        )
+        aifi = self._resolve_aifi(self.student_model, idx)
+        self._clear_feature_hooks(aifi)
+        self._student_hooks.append(aifi.register_forward_hook(FeatureHook(self._student_feats, idx)))
 
     def loss(self, batch, preds=None):
         """Compute YOLO detection loss plus training-only RT-DETRv4 DSI cosine loss."""
@@ -482,7 +492,7 @@ class RTDETRv4Model(DistillationModel):
             if preds is None:
                 preds = self.student_model(batch["img"])
             regular_loss, regular_loss_detach = self.student_model.loss(batch, preds)
-            return torch.cat([regular_loss, zero]), torch.cat([regular_loss_detach, zero])
+            return torch.cat([regular_loss.reshape(-1), zero]), torch.cat([regular_loss_detach.reshape(-1), zero])
         if self.teacher_model is None:
             raise RuntimeError("The DINOv3 teacher is missing. Resume training with distill_model='dinov3/vitb16'.")
 
@@ -502,8 +512,8 @@ class RTDETRv4Model(DistillationModel):
         weighted_dsi_loss = dsi_loss * self.dsi_weight
         batch_scaled_dsi_loss = weighted_dsi_loss * batch["img"].shape[0]
         return (
-            torch.cat([regular_loss, batch_scaled_dsi_loss.reshape(1)]),
-            torch.cat([regular_loss_detach, weighted_dsi_loss.detach().reshape(1)]),
+            torch.cat([regular_loss.reshape(-1), batch_scaled_dsi_loss.reshape(1)]),
+            torch.cat([regular_loss_detach.reshape(-1), weighted_dsi_loss.detach().reshape(1)]),
         )
 
     @staticmethod
@@ -529,7 +539,7 @@ class RTDETRv4Model(DistillationModel):
         """Accumulate AIFI's percentage of the wrapper's finite L1 gradient norm for the current optimizer step."""
         if not self.gam_enabled:
             return None
-        aifi_parameter_ids = {id(p) for p in self.student_model.model[self.feats_idx[0]].parameters()}
+        aifi_parameter_ids = {id(p) for p in self._resolve_aifi(self.student_model, self.feats_idx[0]).parameters()}
         total_l1 = 0.0
         aifi_l1 = 0.0
         for parameter in list(self.student_model.parameters()) + list(self.projector.parameters()):

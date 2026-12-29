@@ -17,6 +17,55 @@ Examples:
     >>> subprocess.run(f"onnxslim {f} {f} && open {f}", shell=True, check=True)  # pip install onnxslim
 """
 
+from importlib import import_module as _import_module
+
+
+def _optional_layers(module, *names):
+    """Keep unrelated experimental extensions optional for pure PyTorch models."""
+    try:
+        source = _import_module(f".{module}", __name__)
+    except ModuleNotFoundError as error:
+        dependency = error.name
+        if not dependency or dependency.split(".")[0] not in {
+            "basicsr", "torchvision", "mamba_ssm", "triton", "natten",
+            "selective_scan_cuda", "selective_scan_cuda_oflex_rh", "MultiScaleDeformableAttention",
+        }:
+            raise
+
+        def unavailable(name):
+            def require_dependency(*args, **kwargs):
+                raise ModuleNotFoundError(f"{module}.{name} requires missing dependency {dependency!r}.")
+            require_dependency.__name__ = name
+            return require_dependency
+
+        return tuple(unavailable(name) for name in names)
+    return tuple(getattr(source, name) for name in names)
+
+
+from ..rtdetrv4 import (
+    HGNetv2Stage,
+    HGNetv2Stem,
+    ImageNetNormalize,
+    LightlyDINOv3Backbone,
+    LoopDVRBackbone,
+    LoopRiOv2OBBDecoder,
+    LoopRTDETRv4DetectDecoder,
+    LoopRTDETRv4PoseDecoder,
+    LoopRTDETRv4SegmentDecoder,
+    RTDETRv4Detect,
+    RTDETRv4DetectDecoder,
+    RTDETRv4EdgeDetect,
+    RTDETRv4EdgeDetectDecoder,
+    RTDETRv4InputProj,
+    RiOv2OBB,
+    RTDETRv4Pose,
+    RTDETRv4PoseDecoder,
+    RTDETRv4RepNCSPELAN4,
+    RTDETRv4SCDown,
+    RTDETRv4Segment,
+    RTDETRv4SegmentDecoder,
+    RTDETRv4TaskHead,
+)
 from .block import (
     MP,
     SP,
@@ -336,7 +385,7 @@ from .TaylorFormer import MB_TaylorFormer
 from .CPA import CPA_arch
 from .iRMB import iRMB, C2f_iRMB
 from .Haar import Down_wt
-from .HAttention import HAT
+HAT, = _optional_layers("HAttention", "HAT")
 from .Retinexformer import RetinexFormer
 from .SCConv import C2f_SCConv, ScConv
 from .C2fGhostModuleDynamicConv import C2f_GhostModule_DynamicConv, DynamicConv, C2f_DynamicConv
@@ -531,26 +580,23 @@ from .vHeat_modular import vHeatStem, vHeatStage, vHeatDownsample
 from .TinyViM_modular import TinyViM_Stem, TinyViM_Stage, TinyViM_Downsample
 from .MambaVision_modular import MV_Stem, MV_Downsample, MV_Stage
 from .VSSD_modular import Stem_VSSD, VSSLayer, PatchMerging_VSSD
-from .SparXMamba_modular import SparXStem, SparXStage, SparXDownsample
+SparXStem, SparXStage, SparXDownsample = _optional_layers("SparXMamba_modular", "SparXStem", "SparXStage", "SparXDownsample")
 from .GroupMamba_modular import GMStem, GMBlock, GMDown
 from .MobileMamba_modular import MobileMamba_Stem, MobileMamba_Block, MobileMamba_Downsample
 # Modular ------------------------------------------------------------
 # Mamba ----------------------------------------------
 from .TinyViM import tinyvim_s, tinyvim_b, tinyvim_l
-from .mamba_yolo import (
-    VSSBlock, 
-    SimpleStem, 
-    VisionClueMerge, 
-    XSSBlock,
+VSSBlock, SimpleStem, VisionClueMerge, XSSBlock = _optional_layers(
+    "mamba_yolo", "VSSBlock", "SimpleStem", "VisionClueMerge", "XSSBlock"
 )
 from .MambaVision import mamba_vision_T, mamba_vision_T2, mamba_vision_S, mamba_vision_B, mamba_vision_L, mamba_vision_L2
-from .VSSD import vssd_micro_e300, vssd_tiny_e300, vssd_small_e300, vssd_base_e300
-from .SparXMamba import sparx_mamba_t, sparx_mamba_s, sparx_mamba_b
+vssd_micro_e300, vssd_tiny_e300, vssd_small_e300, vssd_base_e300 = _optional_layers("VSSD", "vssd_micro_e300", "vssd_tiny_e300", "vssd_small_e300", "vssd_base_e300")
+sparx_mamba_t, sparx_mamba_s, sparx_mamba_b = _optional_layers("SparXMamba", "sparx_mamba_t", "sparx_mamba_s", "sparx_mamba_b")
 from .GroupMamba import groupmamba_tiny, groupmamba_small, groupmamba_base
 from .MobileMamba import MobileMamba_T2, MobileMamba_T4, MobileMamba_S6, MobileMamba_B1, MobileMamba_B2, MobileMamba_B4
 from .VCMamba import vcmamba_efficientformer_s, vcmamba_efficientformer_m, vcmamba_efficientformer_b
 from .DefMamba import defm_tiny, defm_small, defm_base
-from .A2Mamba import a2mamba_n, a2mamba_t, a2mamba_s, a2mamba_b, a2mamba_l
+a2mamba_n, a2mamba_t, a2mamba_s, a2mamba_b, a2mamba_l = _optional_layers("A2Mamba", "a2mamba_n", "a2mamba_t", "a2mamba_s", "a2mamba_b", "a2mamba_l")
 # Mamba ----------------------------------------------
 # Deformable ----------------------------------------------
 from .FlashInternImage import flash_intern_image_t, flash_intern_image_s, flash_intern_image_b
@@ -573,7 +619,7 @@ from .MambaNeXt import MambaNeXt, IRDCB
 from .vajra import VajraV1MerudandaX, VajraV1AttentionBhag6, VajraV1MerudandaBhag15
 from .BinaryAttention import C2PBA, C3k2PBA
 from .CirculantAttention import C2PCA, C3k2PCA
-from .NS_FPN import LateralConnection
+LateralConnection, = _optional_layers("NS_FPN", "LateralConnection")
 from .ViT5_block import ViT5Block
 from .TTT import TTTC2f_AttnRes, HybridA2C2f_TTT_AttnRes, HybridA2C2f_TTT, TTTC2f
 from .AttnRes import BlockAttnResMerge, C2f_FullAttnRes
@@ -581,6 +627,11 @@ from .ocean_waste import C3k2_MixStructureBlock, C2PSA_EMA, C2fMarine, CoastSeaS
 
 
 __all__ = (
+    "LoopDVRBackbone",
+    "LoopRiOv2OBBDecoder",
+    "LoopRTDETRv4DetectDecoder",
+    "LoopRTDETRv4PoseDecoder",
+    "LoopRTDETRv4SegmentDecoder",
     "MP",
     "SP",
     "Conv",
@@ -992,6 +1043,23 @@ __all__ = (
     "RepDWConvS", 
     "RepDWConvM", 
     "ConvNorm",
+    "HGNetv2Stage",
+    "HGNetv2Stem",
+    "ImageNetNormalize",
+    "LightlyDINOv3Backbone",
+    "RTDETRv4Detect",
+    "RTDETRv4DetectDecoder",
+    "RTDETRv4EdgeDetect",
+    "RTDETRv4EdgeDetectDecoder",
+    "RTDETRv4InputProj",
+    "RTDETRv4Pose",
+    "RTDETRv4PoseDecoder",
+    "RiOv2OBB",
+    "RTDETRv4RepNCSPELAN4",
+    "RTDETRv4SCDown",
+    "RTDETRv4Segment",
+    "RTDETRv4SegmentDecoder",
+    "RTDETRv4TaskHead",
 
     "pvt_v2_b0", 
     "pvt_v2_b1", 

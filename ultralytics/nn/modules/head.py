@@ -1962,7 +1962,7 @@ class Pose(Detect):
         >>> outputs = pose(x)
     """
 
-    def __init__(self, nc: int = 80, kpt_shape: tuple = (17, 3), reg_max=16, end2end=False, ch: tuple = ()):
+    def __init__(self, nc: int = 80, kpt_shape: tuple = (17, 3), reg_max=16, end2end=False, rtmo=False, rlepose=False, ch: tuple = ()):
         """Initialize YOLO network with default parameters and Convolutional Layers.
 
         Args:

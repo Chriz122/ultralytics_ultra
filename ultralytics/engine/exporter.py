@@ -866,6 +866,8 @@ class Exporter:
             "channels": model.yaml.get("channels", 3),
             "end2end": getattr(model, "end2end", False),
         }  # model metadata
+        if getattr(model.model[-1], "mask_format", None) == "maskdino_logits":
+            self.metadata.update(mask_format="maskdino_logits", mask_downsample_ratio=4)
         if self.dla is not None:
             self.metadata["dla"] = self.dla  # make sure `AutoBackend` uses correct dla device if it has one
         if model.task == "pose":

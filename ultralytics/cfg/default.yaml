@@ -46,6 +46,7 @@ overlap_mask: True # (bool) merge instance masks into one mask during training (
 mask_ratio: 4 # (int) mask downsample ratio (segment only)
 dfine_seg_pretrained: # (bool | str, optional) auto or path to official dfine_seg_<scale>_coco.pt initialization
 dfine_seg_backbone_lr: # (float, optional) HGNetv2 LR; inferred from D-FINE-seg scale when unset
+h2_pretrained: # (str, optional) auto/det, seg or a local raw H2ViT .pth
 loopdvr_pretrained: # (bool | str, optional) auto or local .pth for the LoopDVR backbone only
 gtr_pretrained: # (bool | str, optional) auto, obj365, coco or local GTR .pth checkpoint
 
@@ -109,7 +110,10 @@ warmup_epochs: 3.0 # (float) warmup epochs (fractions allowed)
 warmup_momentum: 0.8 # (float) initial momentum during warmup
 warmup_bias_lr: 0.1 # (float) bias learning rate during warmup
 distill_model: dinov3/vitb16 # (str, optional) path to teacher model for knowledge distillation
-distill_type: rtdetrv4 # (str, optional) feature or rtdetrv4; DINOv3 teacher names select rtdetrv4 automatically
+distill_type: rtdetrv4 # (str, optional) feature, rtdetrv4 (DSI/GAM) or h2detr (joint multi-scale MSE)
+dinov3_weights: # (str, optional) local LightlyTrain DINOv3 ViT state dict for either teacher
+h2_weight: 1.0 # (float) coefficient of the online H2-DETR mean squared feature loss
+h2_hidden_dim: # (int, optional) adaptor hidden width, defaults to teacher feature width per block
 dis: 6.0 # (float) distillation loss weight
 dsi_weight: # (float, optional) initial RT-DETRv4 DSI weight; defaults depend on model scale
 gam_enabled: True # (bool) adapt the DSI weight from AIFI gradient share after each epoch

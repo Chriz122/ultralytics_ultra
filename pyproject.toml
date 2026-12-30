@@ -42,6 +42,8 @@ classifiers = [
 # GPU extensions require wheels matching the PyTorch, Python and CUDA ABI (see README.md).
 mamba = ["mamba-ssm==2.3.1", "causal-conv1d>=1.5,<2", "natten==0.21.1"]
 lora = ["peft==0.18.0", "bitsandbytes", "transformers>=4.53,<5"]
+# LightlyTrain imports Pydantic directly. Keep PyArrow compatible with NumPy 1.26.
+dinov3 = ["lightly-train==0.17.0", "pydantic>=2,<3", "pyarrow==18.1.0"]
 gtr = ["flash-linear-attention==0.5.0"]
 visualization = ["grad-cam==1.5.5", "PySide6==6.5.3"]
 dev = [

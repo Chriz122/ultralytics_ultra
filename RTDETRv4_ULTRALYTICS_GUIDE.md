@@ -18,10 +18,10 @@
 在專案根目錄執行：
 
 ```bash
-pip install -e ".[rtdetrv4]"
+pip install -e ".[dinov3]"
 ```
 
-此 extra 固定使用 `lightly-train>=0.16.4,<0.17`，因為目前取得未分類 DINOv3 dense features 所需的是 LightlyTrain 的內部 model-wrapper API。第一次建立教師時，LightlyTrain 會下載 `dinov3/vitb16` 的 LVD-1689M 預訓練權重。
+此 extra 固定使用 `lightly-train==0.17.0`，因為目前取得未分類 DINOv3 dense features 所需的是 LightlyTrain 的內部 model-wrapper API。第一次建立教師時，LightlyTrain 會下載 `dinov3/vitb16` 的 LVD-1689M 預訓練權重。
 
 ## 訓練
 

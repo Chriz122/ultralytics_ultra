@@ -124,6 +124,14 @@ def multi_scale_deformable_attn_pytorch(
     References:
         https://github.com/IDEA-Research/detrex/blob/main/detrex/layers/multi_scale_deform_attn.py
     """
+    # Half-precision CPU grid sampling may return NaN for out-of-bounds offsets.
+    # Accumulate on the CPU in FP32, then restore the projection's input dtype.
+    cpu_low_precision = value.device.type == "cpu" and value.dtype in (torch.float16, torch.bfloat16)
+    original_dtype = value.dtype
+    if cpu_low_precision:
+        value = value.float()
+        sampling_locations = sampling_locations.float()
+        attention_weights = attention_weights.float()
     bs, _, num_heads, embed_dims = value.shape
     _, num_queries, _, num_total_points, _ = sampling_locations.shape
     num_points = num_total_points // len(value_spatial_shapes)
@@ -145,4 +153,6 @@ def multi_scale_deformable_attn_pytorch(
         .sum(-1)
         .view(bs, num_heads * embed_dims, num_queries)
     )
+    if cpu_low_precision:
+        output = output.to(original_dtype)
     return output.transpose(1, 2).contiguous()

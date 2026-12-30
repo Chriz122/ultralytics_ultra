@@ -9,7 +9,7 @@
 ### Ultralytics YOLOv8/YOLO11/YOLO26
 - **來源**: https://github.com/ultralytics/ultralytics
 - **授權**: AGPL-3.0
-- **專案版本**: 8.4.101.19.166
+- **專案版本**: 8.4.101.19.175
 - **用途**: 核心框架與 YOLOv8/v11 模型
 
 ```
@@ -307,6 +307,28 @@ Copyright (C) 2023 Ultralytics Inc.
 - **來源**: https://github.com/Intellindust-AI-Lab/GTR
 - **授權**: MIT
 - **說明**: 特徵遞迴及分割相關模組。
+
+### DINO
+- **來源論文**: https://arxiv.org/abs/2203.03605v4
+- **來源**: https://github.com/IDEA-Research/DINO
+- **授權**: Apache-2.0（上游實作）
+- **說明**: DETR 物件偵測，包含對比式去噪訓練、混合查詢選擇及邊界框迭代修正。
+
+### MaskDINO
+- **來源論文**: https://arxiv.org/abs/2206.02777v3
+- **來源**: https://github.com/IDEA-Research/MaskDINO
+- **授權**: Apache-2.0（上游實作）
+- **說明**: 本專案整合實例分割，DINO 與 MaskDINO 模組位於 [ultralytics/nn/dino](ultralytics/nn/dino/)。
+
+### H2-DETR
+- **權重來源**: https://github.com/capsule2077/H2-DETR
+- **授權**: 待確認。提供的 8.4.101.19.175 原始碼套件未附檔頭引用的 LICENSE-H2-DETR.md。
+- **說明**: H2ViT 骨幹、預訓練及特徵蒸餾，保留原作者與 EdgeCrafter 的檔頭聲明。
+
+### LightlyTrain
+- **來源**: https://pypi.org/project/lightly-train/0.17.0/
+- **授權**: AGPL-3.0（套件標示）
+- **說明**: DINOv3 骨幹及蒸餾用的教師模型。
 
 ### DINOv3
 - **來源**: https://github.com/facebookresearch/dinov3

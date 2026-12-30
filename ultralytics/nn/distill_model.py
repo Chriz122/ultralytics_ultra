@@ -14,6 +14,8 @@ from ultralytics.nn.modules.head import Detect
 from ultralytics.nn.modules.transformer import AIFI
 from ultralytics.utils.torch_utils import copy_attr
 
+from .rtdetrv4.dinov3_backbone import load_lightly_vit
+from .rtdetrv4.h2detr.alignment import H2Alignment
 from .tasks import load_checkpoint
 
 
@@ -333,23 +335,12 @@ class LightlyDINOv3Teacher(nn.Module):
         model_name: str = "dinov3/vitb16",
         mean: tuple[float, float, float] = (0.485, 0.456, 0.406),
         std: tuple[float, float, float] = (0.229, 0.224, 0.225),
+        weights: str | Path | None = None,
     ) -> None:
         """Load a LightlyTrain DINOv3 model and configure ImageNet normalization."""
         super().__init__()
-        try:
-            from lightly_train._models.package_helpers import get_wrapped_model
-        except ImportError as e:
-            raise ModuleNotFoundError(
-                "RT-DETRv4 distillation requires lightly-train>=0.16.4,<0.17. "
-                "Install it with `pip install -e '.[rtdetrv4]'`."
-            ) from e
-
         self.model_name = model_name
-        self.model = get_wrapped_model(
-            model=model_name,
-            num_input_channels=3,
-            load_weights=True,
-        )
+        self.model = load_lightly_vit(model_name, weights)
         self.teacher_feature_dim = int(self.model.feature_dim())
         self.patch_size = int(self.model.patch_size())
         self.register_buffer("mean", torch.tensor(mean).view(1, 3, 1, 1), persistent=False)
@@ -371,6 +362,34 @@ class LightlyDINOv3Teacher(nn.Module):
         features = output.get("features")
         if not isinstance(features, torch.Tensor) or features.ndim != 4:
             raise RuntimeError("LightlyTrain DINOv3 forward_features() did not return a 4D 'features' tensor.")
+        return features.detach()
+
+
+def _student_arg(model, key, default=None):
+    args = getattr(model, "args", None)
+    return args.get(key, default) if isinstance(args, dict) else getattr(args, key, default)
+
+
+class H2DINOv3Teacher(LightlyDINOv3Teacher):
+    """Frozen full-resolution ViT/16, concatenating patch grids from blocks L-1 and L."""
+
+    def __init__(self, model_name="dinov3/vitb16", weights=None):
+        super().__init__(model_name, weights=weights)
+        if self.patch_size != 16:
+            raise ValueError("H2-DETR requires a stride-16 DINOv3 ViT.")
+        self.teacher_feature_dim *= 2
+
+    @torch.no_grad()
+    def forward(self, images):
+        if images.ndim != 4 or images.shape[1] != 3 or images.shape[-2] % 16 or images.shape[-1] % 16:
+            raise ValueError("H2-DETR needs RGB BCHW images with H and W divisible by 16.")
+        h, w = images.shape[-2:]
+        images = (images.float() - self.mean) / self.std
+        # LightlyTrain 0.17.0 removes CLS/register tokens and concatenates the last n blocks in order.
+        features = self.model.forward_features(images, n_blocks=2)["features"]
+        expected = (images.shape[0], self.teacher_feature_dim, h // 16, w // 16)
+        if features.shape != expected:
+            raise RuntimeError(f"Expected DINOv3 L-1/L patch maps of shape {expected}, got {features.shape}.")
         return features.detach()
 
 
@@ -401,7 +420,7 @@ class RTDETRv4Model(DistillationModel):
                     "RT-DETRv4 mode expects a LightlyTrain DINOv3 model name such as 'dinov3/vitb16', "
                     f"but received '{teacher_name}'."
                 )
-            teacher_model = LightlyDINOv3Teacher(teacher_name)
+            teacher_model = LightlyDINOv3Teacher(teacher_name, weights=_student_arg(student_model, "dinov3_weights"))
         else:
             teacher_name = getattr(teacher_model, "model_name", teacher_model.__class__.__name__)
 
@@ -614,12 +633,101 @@ class RTDETRv4Model(DistillationModel):
                 setattr(self, name, getattr(source, name))
 
 
+class H2DETRModel(DistillationModel):
+    """Online task loss plus H2-DETR three-stage alignment. No AIFI or GAM dependency."""
+
+    def __init__(self, teacher_model, student_model):
+        nn.Module.__init__(self)
+        self.student_model = student_model
+        self.feats_idx, channels = self._stage_spec(student_model)
+        self.h2_weight = float(_student_arg(student_model, "h2_weight", 1.0))
+        if not math.isfinite(self.h2_weight) or self.h2_weight < 0:
+            raise ValueError("h2_weight must be finite and non-negative.")
+        if isinstance(teacher_model, (str, Path)):
+            teacher_model = H2DINOv3Teacher(str(teacher_model), weights=_student_arg(student_model, "dinov3_weights"))
+        self.teacher_name = getattr(teacher_model, "model_name", type(teacher_model).__name__)
+        device = next(student_model.parameters()).device
+        self.teacher_model = teacher_model.to(device)
+        self._freeze_teacher()
+        self.projector = H2Alignment(
+            channels, RTDETRv4Model._teacher_feature_dim(teacher_model), _student_arg(student_model, "h2_hidden_dim")
+        ).to(device)
+        self._student_feats, self._teacher_feats = {}, {}
+        self._student_hooks, self._teacher_hooks = [], []
+        self._register_feature_hooks()
+        copy_attr(self, student_model)
+        self.distill_type = "h2detr"
+
+    @staticmethod
+    def _stage_spec(student):
+        """Tap native H2 stages before detection projections, or the source of a visible P3/P4/P5 neck."""
+        from .rtdetrv4 import H2ViTBackbone, RTDETRv4InputProj
+
+        layers = student.model
+        for i, layer in enumerate(layers):
+            if isinstance(layer, H2ViTBackbone):
+                return [f"{i}.backbone"], layer.backbone.out_channels
+        projs = [m for m in layers if isinstance(m, RTDETRv4InputProj)][:3]
+        if len(projs) == 3 and all(isinstance(m.f, int) and 0 <= m.f < m.i for m in projs):
+            if len({m.f for m in projs}) == 3:
+                return [str(m.f) for m in projs], [m.ch_in for m in projs]
+        head = layers[-1]
+        widths = getattr(head, "scale_cfg", {}).get("in_channels")
+        if hasattr(head, "backbone") and widths and len(widths) == 3:
+            return [f"{len(layers) - 1}.backbone"], widths
+        raise ValueError("H2-DETR requires H2ViTBackbone or a three-level RT-DETRv4 backbone with P3/P4/P5.")
+
+    def _register_feature_hooks(self):
+        """A teacher-free EMA or inference copy has no reason to retain activation maps."""
+        self._remove_feature_hooks()
+        for path in self.feats_idx:
+            module = self.student_model.model.get_submodule(path)
+            self._clear_feature_hooks(module)
+            if self.teacher_model is not None:
+                self._student_hooks.append(module.register_forward_hook(FeatureHook(self._student_feats, path)))
+
+    def forward(self, x, *args, **kwargs):
+        if isinstance(x, dict):
+            return self.loss(x, *args, **kwargs)
+        try:
+            return self.student_model.predict(x, *args, **kwargs)
+        finally:
+            self._student_feats.clear()
+
+    def loss(self, batch, preds=None):
+        self._student_feats.clear()
+        try:
+            if not self.training:
+                if preds is None:
+                    preds = self.student_model(batch["img"])
+                total, items = self.student_model.loss(batch, preds)
+                return torch.cat((total.reshape(-1), total.new_zeros(1))), torch.cat((items.reshape(-1), items.new_zeros(1)))
+            if self.teacher_model is None:
+                raise RuntimeError("The H2-DETR teacher is absent. Rebuild the wrapper to resume training.")
+            with torch.no_grad():
+                target = self.teacher_model(batch["img"])
+            # Let the student's own loss path build targets and forward once, including denoising queries.
+            total, items = self.student_model.loss(batch)
+            stages = [self._student_feats[path] for path in self.feats_idx]
+            if len(stages) == 1:
+                stages = stages[0]
+            weighted = self.projector(stages, target) * self.h2_weight
+            # YOLO Detect returns batch-summed losses, native DETR returns a normalized scalar.
+            factor = batch["img"].shape[0] if isinstance(self.student_model.model[-1], Detect) else 1
+            return (
+                torch.cat((total.reshape(-1), (weighted * factor).reshape(1))),
+                torch.cat((items.reshape(-1), weighted.detach().reshape(1))),
+            )
+        finally:
+            self._student_feats.clear()
+
+
 def build_distillation_model(
     teacher_model: str | Path | nn.Module,
     student_model: nn.Module,
     distill_type: str | None = None,
 ) -> DistillationModel:
-    """Build generic feature distillation or RT-DETRv4 DINOv3 DSI/GAM from one trainer entry point."""
+    """Build generic, RT-DETRv4 DSI/GAM, or H2-DETR joint feature distillation."""
     normalized_type = distill_type.lower() if isinstance(distill_type, str) else None
     if normalized_type is None and isinstance(teacher_model, (str, Path)):
         normalized_type = "rtdetrv4" if str(teacher_model).startswith("dinov3/") else "feature"
@@ -627,4 +735,6 @@ def build_distillation_model(
         return DistillationModel(teacher_model=teacher_model, student_model=student_model)
     if normalized_type == "rtdetrv4":
         return RTDETRv4Model(teacher_model=teacher_model, student_model=student_model)
-    raise ValueError("distill_type must be either 'feature' or 'rtdetrv4'.")
+    if normalized_type == "h2detr":
+        return H2DETRModel(teacher_model=teacher_model, student_model=student_model)
+    raise ValueError("distill_type must be 'feature', 'rtdetrv4' or 'h2detr'.")

@@ -201,6 +201,8 @@ class DetectionTrainer(BaseTrainer):
         )
         if weights:
             model.load(weights)
+        elif getattr(self.args, "h2_pretrained", None):
+            model.load_h2_pretrained(self.args.h2_pretrained)
         return model
 
     def get_validator(self):

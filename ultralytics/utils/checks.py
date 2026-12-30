@@ -741,14 +741,20 @@ def check_yaml(file, suffix=(".yaml", ".yml"), hard=True):
     if str(file).endswith(".yaml") and "://" not in str(file):
         path = Path(file)
         root = ROOT / "cfg" / "models"
-        family = path.parent.name
+        folder = path.parent
+        examples = folder.name == "examples" and folder.parent.name == "dino"
+        if examples:
+            folder = folder.parent
+        family = folder.name
         if path.parent == Path(".") and path.name.startswith("rtdetr-"):
             family = "rt-detr"  # The original RT-DETR and the customized decoder share filenames.
-        if family in {"rt-detr", "loopdvr", "yolo-world"} and not path.is_file():
-            base = path.parent.parent
+        if family in {"rt-detr", "loopdvr", "yolo-world", "dino", "h2detr", "12"} and not path.is_file():
+            base = folder.parent
             if base in (Path("."), Path("models"), Path("cfg/models"), Path("ultralytics/cfg/models"), root):
-                for task in ("Detect/upstream", "Detect", "OBB", "Pose", "Segment"):
-                    candidate = root / family / task / path.name
+                if family == "12" and path.name == "yolo12-cls.yaml":
+                    return check_file(root / "12/Classify/upstream/yolo12-cls-upstream.yaml", suffix, hard=hard)
+                for task in ("Detect/upstream", "Detect", "OBB", "Pose", "Segment", "Classify"):
+                    candidate = root / family / task / ("examples" if examples else "") / path.name
                     if candidate.is_file():
                         check_suffix(candidate, suffix)
                         return str(candidate)

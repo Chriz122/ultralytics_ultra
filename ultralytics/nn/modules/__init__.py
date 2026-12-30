@@ -47,6 +47,7 @@ from ..rtdetrv4 import (
     HGNetv2Stem,
     ImageNetNormalize,
     LightlyDINOv3Backbone,
+    H2ViTBackbone,
     LoopDVRBackbone,
     LoopRiOv2OBBDecoder,
     LoopRTDETRv4DetectDecoder,
@@ -624,9 +625,34 @@ from .ViT5_block import ViT5Block
 from .TTT import TTTC2f_AttnRes, HybridA2C2f_TTT_AttnRes, HybridA2C2f_TTT, TTTC2f
 from .AttnRes import BlockAttnResMerge, C2f_FullAttnRes
 from .ocean_waste import C3k2_MixStructureBlock, C2PSA_EMA, C2fMarine, CoastSeaStem
+from ..dino import (
+    DINODetectDecoder,
+    DINOEncoderInput,
+    DINOEncoderLayer,
+    DINOEncoderOutput,
+    DINOInputProj,
+    DINOQueryDecoder,
+    DINOQuerySelect,
+    DINOResizeAdd,
+    MaskDINOProjection,
+    MaskDINOQueryDecoder,
+    MaskDINOSegmentDecoder,
+)
 
 
 __all__ = (
+    "DINOEncoderInput",
+    "DINOEncoderLayer",
+    "DINOEncoderOutput",
+    "DINOInputProj",
+    "DINOQuerySelect",
+    "DINOResizeAdd",
+    "MaskDINOProjection",
+    "DINOQueryDecoder",
+    "MaskDINOQueryDecoder",
+    "DINODetectDecoder",
+    "MaskDINOSegmentDecoder",
+    "H2ViTBackbone",
     "LoopDVRBackbone",
     "LoopRiOv2OBBDecoder",
     "LoopRTDETRv4DetectDecoder",

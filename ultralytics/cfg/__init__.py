@@ -199,6 +199,7 @@ CFG_FLOAT_KEYS = frozenset(
         "cls",
         "dfl",
         "dis",
+        "h2_weight",
         "degrees",
         "shear",
         "time",
@@ -238,6 +239,7 @@ CFG_FRACTION_KEYS = frozenset(
 )
 CFG_INT_KEYS = frozenset(
     {  # integer-only arguments
+        "h2_hidden_dim",
         "epochs",
         "patience",
         "workers",
@@ -253,6 +255,7 @@ CFG_INT_KEYS = frozenset(
 )
 CFG_INT_MIN = {  # minimum valid values for integer arguments used as divisors, sizes or seeds
     "nbs": 1,
+    "h2_hidden_dim": 1,
     "max_det": 1,
     "mask_ratio": 1,
     "vid_stride": 1,

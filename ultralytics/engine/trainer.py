@@ -368,7 +368,9 @@ class BaseTrainer:
         self._build_train_pipeline()
         self.validator = self.get_validator()
         if self.args.distill_model is not None:
-            distill_loss_name = "dsi_loss" if isinstance(unwrap_model(self.model), RTDETRv4Model) else "dis_loss"
+            distill_loss_name = {"rtdetrv4": "dsi_loss", "h2detr": "h2_loss"}.get(
+                getattr(unwrap_model(self.model), "distill_type", None), "dis_loss"
+            )
             if distill_loss_name not in self.loss_names:
                 self.loss_names += (distill_loss_name,)
         self.ema = ModelEMA(self.model)
@@ -1053,6 +1055,8 @@ class BaseTrainer:
                     "plots",
                     "distill_model",
                     "distill_type",
+                    "dinov3_weights",
+                    "h2_weight",
                     "dsi_weight",
                     "gam_enabled",
                     "gam_rho",
@@ -1152,11 +1156,16 @@ class BaseTrainer:
             )
             self.epochs += ckpt["epoch"]  # finetune additional epochs
         self._load_checkpoint_state(ckpt)
-        if getattr(unwrap_model(self.model), "end2end", False):
-            # initialize loss and resume o2o and o2m args
-            unwrap_model(self.model).criterion = unwrap_model(self.model).init_criterion()
-            unwrap_model(self.model).criterion.updates = start_epoch - 1
-            unwrap_model(self.model).criterion.update()
+        core = unwrap_model(self.model)
+        student = getattr(core, "student_model", core)
+        if getattr(student, "end2end", False):
+            # RT-DETR also uses end2end inference but has no YOLO o2o/o2m update schedule.
+            # Register nn.Module criteria on the student that owns the loss.
+            criterion = student.init_criterion()
+            if callable(getattr(criterion, "update", None)):
+                student.criterion = criterion
+                criterion.updates = start_epoch - 1
+                criterion.update()
         self.start_epoch = start_epoch
         if start_epoch > (self.epochs - self.args.close_mosaic):
             self._close_dataloader_mosaic()
@@ -1198,7 +1207,11 @@ class BaseTrainer:
             self.args.warmup_bias_lr = 0.0  # no higher than 0.01 for Adam
 
         use_muon = name == "MuSGD"
-        for module_name, module in unwrap_model(model).named_modules():
+        core = unwrap_model(model)
+        for module_name, module in core.named_modules():
+            # H2-DETR checkpoints rebuild the fixed teacher. Keep it out of optimizer parameter groups.
+            if getattr(core, "distill_type", None) == "h2detr" and module_name.split(".", 1)[0] == "teacher_model":
+                continue
             for param_name, param in module.named_parameters(recurse=False):
                 fullname = f"{module_name}.{param_name}" if module_name else param_name
                 if param.ndim >= 2 and use_muon:

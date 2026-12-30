@@ -1,35 +1,18 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-# Overview:
-# This pyproject.toml file manages the build, packaging, and distribution of the Ultralytics library.
-# It defines essential project metadata, dependencies, and settings used to develop and deploy the library.
-
-# Key Sections:
-# - [build-system]: Specifies the build requirements and backend (e.g., setuptools, wheel).
-# - [project]: Includes details like name, version, description, authors, dependencies and more.
-# - [project.optional-dependencies]: Provides additional, optional packages for extended features.
-# - [tool.*]: Configures settings for various tools (pytest, yapf, etc.) used in the project.
-
-# Installation:
-# The Ultralytics library can be installed using the command: 'pip install ultralytics'
-# For development purposes, you can install the package in editable mode with: 'pip install -e .'
-# This approach allows for real-time code modifications without the need for re-installation.
-
-# Documentation:
-# For comprehensive documentation and usage instructions, visit: https://docs.ultralytics.com
-
 [build-system]
-requires = ["setuptools>=70.0.0,<=82.0.1", "wheel"]
+requires = ["setuptools>=77,<81", "wheel"]
 build-backend = "setuptools.build_meta"
 
 # Project settings -----------------------------------------------------------------------------------------------------
 [project]
 name = "ultralytics"
-dynamic = ["version"]
-description = "Ultralytics YOLO 🚀 for SOTA object detection, multi-object tracking, instance segmentation, pose estimation, classification, and oriented object detection."
+dynamic = ["version", "dependencies"]
+description = "Ultralytics Ultra for Linux with YOLO, Mamba and RT-DETRv4 models"
 readme = "README.md"
-requires-python = ">=3.8"
-license = { "text" = "AGPL-3.0" }
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES.md"]
 keywords = ["machine-learning", "deep-learning", "computer-vision", "ML", "DL", "AI", "RT-DETR", "SAM3", "YOLO", "YOLOv3", "YOLOv5", "YOLOv8", "YOLO11", "YOLO26", "Platform", "Ultralytics"]
 authors = [
     { name = "Glenn Jocher", email = "glenn.jocher@ultralytics.com" },
@@ -43,72 +26,24 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Education",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Recognition",
     "Operating System :: POSIX :: Linux",
-    "Operating System :: MacOS",
-    "Operating System :: Microsoft :: Windows",
-]
-
-# Required dependencies ------------------------------------------------------------------------------------------------
-dependencies = [
-    "numpy==1.26.4",
-    "numpy<2.0.0; sys_platform == 'darwin'", # macOS OpenVINO errors https://github.com/ultralytics/ultralytics/pull/17221
-    "matplotlib>=3.3.0",
-    "opencv-python==4.8.0.76",
-    "pillow>=7.1.2",
-    "pyyaml>=5.3.1",
-    "requests>=2.23.0",
-    "scipy>=1.4.1",
-    "torch>=1.8.0",
-    "torch>=1.8.0,!=2.4.0; sys_platform == 'win32'", # Windows CPU errors w/ 2.4.0 https://github.com/ultralytics/ultralytics/issues/15049
-    "torchvision>=0.9.0",
-    "tqdm>=4.64.0", # progress bars
-    "psutil", # system utilization
-    "py-cpuinfo", # display CPU info
-    "pandas>=1.1.4",
-    "seaborn>=0.11.0", # plotting
-    "timm==0.6.13",
-    "einops==0.8.2",
-    "basicsr==1.4.2",
-    "PyWavelets==1.6.0",
-    "antialiased-cnns==0.3",
-    "ipdb==0.13.13",
-    "fvcore",
-    "PySide6==6.5.3",
-    "openai-clip==1.0.1",
-    "transformers",
-    "pynvml==11.4.1",
-    "pytz==2021.3",
-    "termcolor==1.1.0",
-    "yacs==0.1.8",
-    "fairscale==0.4.13",
-    "pytorch_wavelets==1.3.0",
-    "psutil", # system utilization
-    "polars>=0.20.0",
-    "scikit-learn",
-    "grad-cam==1.5.5",
-    "nvidia-ml-py>=12.0.0", # NVIDIA GPU monitoring https://pypi.org/project/nvidia-ml-py
-    "ultralytics-thop>=2.0.18", # FLOPs computation https://github.com/ultralytics/thop
-    "torch-dct",
-    "peft==0.18.0",
-    "filelock>=3.16.1",
-    "bitsandbytes",
-    "flash-linear-attention==0.5.0",
 ]
 
 # Optional dependencies ------------------------------------------------------------------------------------------------
 [project.optional-dependencies]
+# GPU extensions require wheels matching the PyTorch, Python and CUDA ABI (see README.md).
+mamba = ["mamba-ssm==2.3.1", "causal-conv1d>=1.5,<2", "natten==0.21.1"]
+lora = ["peft==0.18.0", "bitsandbytes", "transformers>=4.53,<5"]
+gtr = ["flash-linear-attention==0.5.0"]
+visualization = ["grad-cam==1.5.5", "PySide6==6.5.3"]
 dev = [
     "ipython",
     "pytest",
@@ -198,11 +133,11 @@ typing = [
 ]
 
 [project.urls]
-"Homepage" = "https://ultralytics.com"
-"Source" = "https://github.com/ultralytics/ultralytics"
+"Homepage" = "https://github.com/Chriz122/ultralytics_ultra"
+"Source" = "https://github.com/Chriz122/ultralytics_ultra"
 "Documentation" = "https://docs.ultralytics.com"
-"Bug Reports" = "https://github.com/ultralytics/ultralytics/issues"
-"Changelog" = "https://github.com/ultralytics/ultralytics/releases"
+"Bug Reports" = "https://github.com/Chriz122/ultralytics_ultra/issues"
+"Changelog" = "https://github.com/Chriz122/ultralytics_ultra/releases"
 
 [project.scripts]
 yolo = "ultralytics.cfg:entrypoint"
@@ -211,11 +146,11 @@ ultralytics = "ultralytics.cfg:entrypoint"
 # Tools settings -------------------------------------------------------------------------------------------------------
 [tool.setuptools]  # configuration specific to the `setuptools` build backend.
 packages = { find = { where = ["."], include = ["ultralytics", "ultralytics.*"] } }
-# Tests included below for checking Conda builds in https://github.com/conda-forge/ultralytics-feedstock
-package-data = { "ultralytics" = ["**/*.yaml", "**/*.sh", "../tests/*.py"], "ultralytics.assets" = ["*.jpg"], "ultralytics.solutions.templates" = ["*.html"]}
+package-data = { "ultralytics" = ["**/*.yaml", "**/*.sh", "**/*.jpg", "**/*.html"] }
 
 [tool.setuptools.dynamic]
 version = { attr = "ultralytics.__version__" }
+dependencies = { file = ["requirements.txt"] }
 
 [tool.pytest.ini_options]
 addopts = "--doctest-modules --durations=30 --color=yes"

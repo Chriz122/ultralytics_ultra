@@ -6,10 +6,10 @@
 
 ## 基礎框架
 
-### Ultralytics YOLOv8/v11/v13/26
+### Ultralytics YOLOv8/YOLO11/YOLO26
 - **來源**: https://github.com/ultralytics/ultralytics
 - **授權**: AGPL-3.0
-- **版本**: 8.4.6
+- **專案版本**: 8.4.101.19.166
 - **用途**: 核心框架與 YOLOv8/v11 模型
 
 ```
@@ -185,7 +185,7 @@ Copyright (C) 2023 Ultralytics Inc.
 - **論文**: SYOLO: An Efficient Pedestrian Detection (IOP Conf. Series: Materials Science and Engineering, 2020)
 - **說明**: 基於 YOLOv3 的輕量級行人檢測模型,使用 ShuffleNet 單元減少 67.3% FLOPs
 
-### HEYDet
+### HEIDet
 - **來源**: https://github.com/VincentYuuuuuu/HEIDet
 - **授權**: GPL-3.0
 - **作者**: VincentYuuuuuu
@@ -194,7 +194,7 @@ Copyright (C) 2023 Ultralytics Inc.
 ### YOLO-Master
 - **來源論文**: https://arxiv.org/abs/2512.23273
 - **來源**: https://github.com/Tencent/YOLO-Master
-- **授權**: CC BY 3.0 (Creative Commons Attribution 3.0)
+- **授權**: AGPL-3.0（程式碼）
 - **作者**: Xu Lin, Jinlong Peng, Zhenye Gan, Jiawen Zhu, Jun Liu
 - **論文**: YOLO-Master: MOE-Accelerated with Specialized Transformers for Enhanced Real-time Detection.
 - **說明**: 混合專家模型 (MoE)深度整合到 YOLO 架構中
@@ -204,12 +204,393 @@ Copyright (C) 2023 Ultralytics Inc.
 - **授權**: AGPL-3.0
 - **作者**: Naman Makkar
 
-### mamba
-- **來源**: https://github.com/state-spaces/mamba
-- **授權**: Apache-2.0 license
-- **作者**: Tri Dao, Albert Gu
+---
 
-### CPUBone
+## 其他模型與第三方模組
+
+### YOLOv12
+- **來源**: https://github.com/sunsmarterjie/yolov12
+- **授權**: AGPL-3.0
+- **說明**: YOLOv12 物件偵測及相關模型變體，設定檔位於 `12` 及 `v12`。
+
+### YOLOv13
+- **來源**: https://github.com/iMoonLab/yolov13
+- **授權**: AGPL-3.0
+- **說明**: YOLOv13 物件偵測及姿態估計架構，設定檔位於 `v13`。
+
+### YOLOE
+- **來源**: https://github.com/THU-MIG/yoloe
+- **授權**: AGPL-3.0
+- **說明**: 以提示資訊進行開放詞彙物件偵測及實例分割。
+
+### CLIP
+- **來源**: https://github.com/openai/CLIP
+- **授權**: MIT
+- **說明**: 影像與文字特徵編碼。
+
+### SAM (Segment Anything)
+- **來源**: https://github.com/facebookresearch/segment-anything
+- **授權**: Apache-2.0
+- **說明**: 依據點、方框等提示建立物件遮罩。
+
+### SAM 2
+- **來源**: https://github.com/facebookresearch/sam2
+- **授權**: Apache-2.0，另有 LICENSE_cctorch
+- **說明**: 影像與影片的提示式分割。
+
+### FastSAM
+- **來源**: https://github.com/CASIA-LMC-Lab/FastSAM
+- **授權**: AGPL-3.0
+- **說明**: 快速產生物件遮罩，搭配提示選取目標。
+
+### ByteTrack、BoT-SORT
+- **來源**: https://github.com/FoundationVision/ByteTrack
+- **來源**: https://github.com/NirAharon/BoT-SORT
+- **授權**: MIT
+- **說明**: 多物件追蹤及跨影格的物件配對。
+
+### RTMO、RTMPose、RLE
+- **來源**: https://github.com/open-mmlab/mmpose
+- **授權**: Apache-2.0
+- **說明**: 人體姿態估計、關鍵點定位及相關損失函數的設計參考。
+
+---
+
+## RT-DETR 相關模型與模組
+
+### DETR、Deformable DETR、Detectron2
+- **來源**: https://github.com/facebookresearch/detr
+- **來源**: https://github.com/fundamentalvision/Deformable-DETR
+- **來源**: https://github.com/facebookresearch/detectron2
+- **授權**: Apache-2.0
+- **說明**: Transformer 偵測架構、可變形注意力及相關操作。
+
+### RT-DETR、RT-DETRv4、DETRPose
+- **來源**: https://github.com/lyuwenyu/RT-DETR
+- **來源**: https://github.com/AIMIA-PKU/RT-DETRv4
+- **來源**: https://github.com/SebastianJanampa/DETRPose
+- **授權**: Apache-2.0
+- **說明**: 物件偵測、關鍵點預測及解碼器。整合程式位於 `ultralytics/nn/rtdetrv4`。
+
+### HGNetv2
+- **來源**: https://github.com/PaddlePaddle/PaddleDetection
+- **授權**: Apache-2.0
+- **說明**: RT-DETR 系列使用的多階段骨幹網路。
+
+### D-FINE、D-FINE-seg
+- **來源**: https://github.com/Peterande/D-FINE
+- **來源**: https://github.com/ArgoHA/D-FINE-seg
+- **授權**: Apache-2.0
+- **說明**: 邊界框細化、實例分割解碼器及損失計算。
+
+### DEIM
+- **來源**: https://github.com/Intellindust-AI-Lab/DEIM
+- **授權**: 上游 LICENSE，待逐檔核對
+- **說明**: 偵測結果配對及訓練損失的設計參考。
+
+### LoopDVR
+- **來源**: https://github.com/Intellindust-AI-Lab/LoopDVR
+- **授權**: Apache-2.0
+- **說明**: 重複使用骨幹或解碼器的特徵，提供 Detect、OBB、Pose、Segment 設定。
+
+### RiO-DETRv2
+- **來源**: https://github.com/RicePasteM/RiO-DETRv2
+- **授權**: AGPL-3.0
+- **說明**: 旋轉框預測、幾何轉換及損失函數。
+
+### EdgeCrafter (ECDet)
+- **來源**: https://github.com/Intellindust-AI-Lab/EdgeCrafter
+- **授權**: 上游 LICENSE.md，待確認
+- **說明**: RT-DETRv4 的 ECDet 模型變體。
+
+### GTR
+- **來源**: https://github.com/Intellindust-AI-Lab/GTR
+- **授權**: MIT
+- **說明**: 特徵遞迴及分割相關模組。
+
+### DINOv3
+- **來源**: https://github.com/facebookresearch/dinov3
+- **授權**: DINOv3 LICENSE.md，另核對權重條款
+- **說明**: 視覺特徵提取，權重的使用條件需另外確認。
+
+### RF-DETR
+- **來源**: https://github.com/roboflow/rf-detr
+- **授權**: Apache-2.0
+- **說明**: 偵測與分割模組設計參考。
+
+---
+
+## Backbone、注意力機制及特徵融合模組
+
+### CPUBone、NextViT
 - **來源**: https://github.com/altair199797/CPUBone
-- **授權**: Apache-2.0 license
-- **作者**: Moritz Nottebaum
+- **來源**: https://github.com/bytedance/Next-ViT
+- **授權**: Apache-2.0，變體的新增部分另核對
+- **說明**: CPU 骨幹及混合式網路，包含搭配 AttnRes 的版本。
+
+### Attention Residuals (AttnRes)
+- **來源**: https://github.com/MoonshotAI/Attention-Residuals
+- **授權**: 待確認
+- **說明**: 跨層特徵整合，相關實作位於 `AttnRes.py`。
+
+### FDConv、FreqFusion
+- **來源**: https://github.com/Linwei-Chen/FDConv
+- **來源**: https://github.com/Linwei-Chen/FreqFusion
+- **授權**: Apache-2.0
+- **說明**: 頻率動態卷積及多尺度特徵融合。
+
+### MogaNet、EfficientViT
+- **來源**: https://github.com/Westlake-AI/MogaNet
+- **來源**: https://github.com/mit-han-lab/efficientvit
+- **授權**: Apache-2.0
+- **說明**: 多階特徵聚合與輕量化視覺骨幹。
+
+### FasterNet
+- **來源**: https://github.com/JierunChen/FasterNet
+- **授權**: 本地 FasterNet.py 標示 MIT，其他版本待確認
+- **說明**: 使用部分卷積進行特徵提取。
+
+### Swin Transformer、CSWin Transformer、FocalNet
+- **來源**: https://github.com/microsoft/Swin-Transformer
+- **來源**: https://github.com/microsoft/CSWin-Transformer
+- **來源**: https://github.com/microsoft/FocalNet
+- **授權**: MIT
+- **說明**: 視窗注意力及多尺度特徵調節。
+
+### RepVGG、InternImage、WTConv
+- **來源**: https://github.com/DingXiaoH/RepVGG
+- **來源**: https://github.com/OpenGVLab/InternImage
+- **來源**: https://github.com/BGU-CS-VIL/WTConv
+- **授權**: MIT
+- **說明**: 結構重參數化、可變形卷積及小波卷積。
+
+### ConvNeXt
+- **來源**: https://github.com/facebookresearch/ConvNeXt
+- **授權**: MIT
+- **說明**: 卷積式骨幹網路及 TorchVision 骨幹選項。
+
+### ConvNeXt V2
+- **來源**: https://github.com/facebookresearch/ConvNeXt-V2
+- **授權**: 上游 LICENSE，待確認
+- **說明**: 第二代 ConvNeXt 骨幹及相關網路模組。
+
+### MobileViT、MobileOne、FastViT
+- **來源**: https://github.com/apple/ml-cvnets
+- **來源**: https://github.com/apple/ml-mobileone
+- **來源**: https://github.com/apple/ml-fastvit
+- **授權**: 分別核對 Apple 各倉庫 LICENSE
+- **說明**: 行動裝置及輕量化網路的骨幹設計。
+
+### GhostNet、VanillaNet
+- **來源**: https://github.com/huawei-noah/Efficient-AI-Backbones
+- **授權**: 不同子專案分開核對
+- **說明**: 低運算量卷積及簡化網路架構。
+
+### GSPN、GCViT、FasterViT
+- **來源**: https://github.com/NVlabs/GSPN
+- **來源**: https://github.com/NVlabs/GCViT
+- **來源**: https://github.com/NVlabs/FasterViT
+- **授權**: NVIDIA 各專案授權條款，請確認原始版本及檔頭聲明
+- **說明**: 空間特徵傳播、視窗注意力及階層式骨幹。請一併查看檔頭的使用限制。
+
+### Mamba
+- **來源**: https://github.com/state-spaces/mamba
+- **授權**: Apache-2.0
+- **說明**: 狀態空間模型，Linux 版使用 mamba-ssm。
+
+---
+
+## 訓練與推論相關模組
+
+### LoRA、PEFT、bitsandbytes
+- **來源**: https://github.com/microsoft/LoRA
+- **來源**: https://github.com/huggingface/peft
+- **來源**: https://github.com/bitsandbytes-foundation/bitsandbytes
+- **授權**: LoRA (MIT)、PEFT (Apache-2.0)、bitsandbytes (MIT)
+- **說明**: 低秩微調、選用的參數高效微調工具及量化功能。
+
+### FlashAttention
+- **來源**: https://github.com/Dao-AILab/flash-attention
+- **授權**: BSD-3-Clause
+- **說明**: 選用的注意力加速模組。
+
+---
+
+## 其他改進模型與模組
+
+以下項目尚需確認各自的上游來源及授權。
+
+### MASF-YOLO
+- **來源**: [本專案整合位置](ultralytics/cfg/models/masf-yolo/)
+- **授權**: 待確認
+- **說明**: 使用 MFAM 進行多尺度特徵整合。
+
+### YOLO-ULM
+- **來源**: [本專案整合位置](ultralytics/cfg/models/yolo-ulm/)
+- **授權**: 待確認
+- **說明**: 包含 RLEPose 及 RTMOPose 版本。
+
+### BinaryAttention
+- **來源**: [本專案整合位置](ultralytics/nn/modules/BinaryAttention.py)
+- **授權**: 待確認
+- **說明**: 注意力計算及相關模組。
+
+### MicroViTv2、PKINetv2、RepNeXt
+- **來源**: [本專案整合位置](ultralytics/nn/modules/)
+- **授權**: 待確認
+- **說明**: 姿態估計模型採用的骨幹網路。
+
+### TTT、ViTTT
+- **來源**: [本專案整合位置](ultralytics/nn/modules/)
+- **授權**: 待確認
+- **說明**: YOLOv12 相關模型的特徵處理模組。
+
+### Hybrid MoE
+- **來源**: [本專案整合位置](ultralytics/nn/modules/moe/hybrid.py)
+- **授權**: 待確認
+- **說明**: 混合專家模組及特徵路由。
+
+---
+
+## 相依套件
+
+以下為 [requirements.txt](requirements.txt) 內的相依套件，安裝版本範圍請參考 requirements.txt。各套件隨附的第三方函式庫請一併查閱安裝版本中的 LICENSE 及 dist-info。
+
+### torch
+- **來源**: https://pypi.org/project/torch/
+- **授權**: 多重授權，見 PyTorch 的 LICENSE 及二進位檔附錄
+- **說明**: 模型訓練與推論
+
+### torchvision
+- **來源**: https://pypi.org/project/torchvision/
+- **授權**: BSD
+- **說明**: 影像轉換、預訓練骨幹及 NMS 等操作
+
+### numpy
+- **來源**: https://pypi.org/project/numpy/
+- **授權**: BSD-3-Clause、0BSD、MIT、Zlib、CC0-1.0
+- **說明**: 矩陣與陣列運算
+
+### scipy
+- **來源**: https://pypi.org/project/scipy/
+- **授權**: BSD-3-Clause 及內含函式庫聲明
+- **說明**: 數值計算與配對演算法
+
+### opencv-python
+- **來源**: https://pypi.org/project/opencv-python/
+- **授權**: Apache-2.0 及隨附元件
+- **說明**: 影像讀取與處理
+
+### pillow
+- **來源**: https://pypi.org/project/pillow/
+- **授權**: MIT-CMU
+- **說明**: 影像載入及格式轉換
+
+### matplotlib
+- **來源**: https://pypi.org/project/matplotlib/
+- **授權**: Matplotlib 授權條款
+- **說明**: 繪製訓練與驗證結果
+
+### pandas
+- **來源**: https://pypi.org/project/pandas/
+- **授權**: BSD-3-Clause
+- **說明**: 資料表與訓練紀錄整理
+
+### seaborn
+- **來源**: https://pypi.org/project/seaborn/
+- **授權**: BSD
+- **說明**: 統計圖表
+
+### polars
+- **來源**: https://pypi.org/project/polars/
+- **授權**: MIT 及隨附聲明
+- **說明**: 資料表讀寫與分析
+
+### PyYAML
+- **來源**: https://pypi.org/project/PyYAML/
+- **授權**: MIT
+- **說明**: 模型及資料集 YAML 設定檔讀取
+
+### requests
+- **來源**: https://pypi.org/project/requests/
+- **授權**: Apache-2.0
+- **說明**: 網路請求與資源下載
+
+### psutil
+- **來源**: https://pypi.org/project/psutil/
+- **授權**: BSD-3-Clause
+- **說明**: 系統資源檢查
+
+### tqdm
+- **來源**: https://pypi.org/project/tqdm/
+- **授權**: MPL-2.0 AND MIT
+- **說明**: 進度顯示
+
+### ultralytics-thop
+- **來源**: https://pypi.org/project/ultralytics-thop/
+- **授權**: AGPL-3.0
+- **說明**: 估算模型運算量及參數數量
+
+### timm
+- **來源**: https://pypi.org/project/timm/
+- **授權**: [Apache-2.0](https://github.com/huggingface/pytorch-image-models)
+- **說明**: 影像模型及網路層
+
+### einops
+- **來源**: https://pypi.org/project/einops/
+- **授權**: MIT
+- **說明**: 張量維度轉換
+
+### fairscale
+- **來源**: https://pypi.org/project/fairscale/
+- **授權**: [BSD 類條款](https://github.com/facebookresearch/fairscale)
+- **說明**: 模型訓練與記憶體管理
+
+### fvcore
+- **來源**: https://pypi.org/project/fvcore/
+- **授權**: [Apache-2.0](https://github.com/facebookresearch/fvcore)
+- **說明**: 模型分析工具
+
+### antialiased-cnns
+- **來源**: https://pypi.org/project/antialiased-cnns/
+- **授權**: [Adobe LICENSE.md](https://github.com/adobe/antialiased-cnns)，套件欄位未標明
+- **說明**: 抗混疊下採樣
+
+### torch-dct
+- **來源**: https://pypi.org/project/torch-dct/
+- **授權**: MIT
+- **說明**: 離散餘弦轉換
+
+### PyWavelets
+- **來源**: https://pypi.org/project/PyWavelets/
+- **授權**: MIT AND BSD-3-Clause
+- **說明**: 小波轉換
+
+### setuptools
+- **來源**: https://pypi.org/project/setuptools/
+- **授權**: MIT
+- **說明**: 套件建置以及舊版模組相容性
+
+### pytorch-wavelets
+- **來源**: https://pypi.org/project/pytorch-wavelets/
+- **授權**: [上游 LICENSE](https://github.com/fbcotter/pytorch_wavelets)，待確認
+- **說明**: PyTorch 小波轉換
+
+### causal-conv1d、selective_scan_rh、NATTEN
+- **來源**: https://github.com/Dao-AILab/causal-conv1d
+- **來源**: [selective_scan_rh](Install_Dependencies/selective_scan_rh-0.0.0-cp311-cp311-linux_x86_64.whl)
+- **來源**: https://github.com/SHI-Labs/NATTEN
+- **授權**: causal-conv1d、selective_scan_rh 的 wheel 標示 BSD，詳細條款及 NATTEN 授權待確認。
+- **說明**: Linux 版因果卷積、選擇性掃描及鄰域注意力運算。
+
+### transformers、openai-clip
+- **來源**: https://github.com/huggingface/transformers
+- **來源**: https://pypi.org/project/openai-clip/
+- **授權**: transformers (Apache-2.0)，openai-clip 套件授權待確認。
+- **說明**: 文字編碼與開放詞彙模型。
+
+### 其他相依套件
+- **來源**: [py-cpuinfo](https://pypi.org/project/py-cpuinfo/)、[filelock](https://pypi.org/project/filelock/)、[termcolor](https://pypi.org/project/termcolor/)
+- **授權**: MIT
+- **來源**: [yacs](https://pypi.org/project/yacs/)、[scikit-learn](https://pypi.org/project/scikit-learn/)、[nvidia-ml-py](https://pypi.org/project/nvidia-ml-py/)
+- **授權**: yacs (Apache-2.0)、scikit-learn (BSD-3-Clause)、nvidia-ml-py (BSD)

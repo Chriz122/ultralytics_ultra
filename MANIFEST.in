@@ -1,0 +1,4 @@
+include README_en.md
+include requirements.txt THIRD_PARTY_LICENSES.md RTDETRv4_ULTRALYTICS_GUIDE.md
+recursive-include ultralytics *.yaml *.sh *.jpg *.html
+include tools/check_models.py requirements-mamba.txt Install_Dependencies/selective_scan_rh-*.whl

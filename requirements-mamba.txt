@@ -1,0 +1,6 @@
+# Linux x86_64, CPython 3.11, PyTorch 2.8.0 cu128 (CXX11 ABI).
+# Run from the repository root after installing the base project.
+./Install_Dependencies/selective_scan_rh-0.0.0-cp311-cp311-linux_x86_64.whl
+https://github.com/state-spaces/mamba/releases/download/v2.3.1/mamba_ssm-2.3.1%2Bcu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
+https://github.com/Dao-AILab/causal-conv1d/releases/download/v1.6.2.post1/causal_conv1d-1.6.2.post1%2Bcu12torch2.8cxx11abiTRUE-cp311-cp311-linux_x86_64.whl
+https://github.com/SHI-Labs/NATTEN/releases/download/v0.21.1/natten-0.21.1%2Btorch280cu128-cp311-cp311-linux_x86_64.whl

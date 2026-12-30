@@ -737,6 +737,21 @@ def check_yaml(file, suffix=(".yaml", ".yml"), hard=True):
     Returns:
         (str): Path to the YAML file.
     """
+    # Keep pre-task model paths working without redirecting explicit files or other model families.
+    if str(file).endswith(".yaml") and "://" not in str(file):
+        path = Path(file)
+        root = ROOT / "cfg" / "models"
+        family = path.parent.name
+        if path.parent == Path(".") and path.name.startswith("rtdetr-"):
+            family = "rt-detr"  # The original RT-DETR and the customized decoder share filenames.
+        if family in {"rt-detr", "loopdvr", "yolo-world"} and not path.is_file():
+            base = path.parent.parent
+            if base in (Path("."), Path("models"), Path("cfg/models"), Path("ultralytics/cfg/models"), root):
+                for task in ("Detect/upstream", "Detect", "OBB", "Pose", "Segment"):
+                    candidate = root / family / task / path.name
+                    if candidate.is_file():
+                        check_suffix(candidate, suffix)
+                        return str(candidate)
     return check_file(file, suffix, hard=hard)
 
 

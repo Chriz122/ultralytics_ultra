@@ -13,24 +13,57 @@ from collections import OrderedDict
 import torch.utils.checkpoint as checkpoint
 from timm.models.layers import trunc_normal_, DropPath
 import torch.nn.functional as F
+from torchvision.ops import deform_conv2d
+
 try:
-    import DCNv4
+    from DCNv4 import DCNv4 as NativeDCNv4
 except ImportError:
-    print("Warning: DCNv4 module not found. Some operations may fail.")
-    # Create a dummy class to avoid import errors during standalone script execution.
-    # This allows for model inspection and initialization on CPU-only environments.
-    class DummyDCNv4:
-        class DCNv4(nn.Module):
-            def __init__(self, *args, **kwargs):
-                super().__init__()
-                # This dummy layer will just pass the input through,
-                # allowing the model structure to be built.
-                print("Using Dummy DCNv4 Operator. This is for initialization and structural purposes only.")
-            def forward(self, x, shape):
-                return x
-            def _reset_parameters(self):
-                pass
-    DCNv4 = DummyDCNv4
+    NativeDCNv4 = None
+
+
+class TorchDCNv4(nn.Module):
+    """Grouped 3x3 deformable sampling with unnormalized modulation for FlashInternImage."""
+
+    def __init__(self, channels, group, offset_scale, dw_kernel_size, output_bias):
+        super().__init__()
+        self.group = group
+        self.offset_scale = offset_scale
+        self.dw_conv = None
+        if dw_kernel_size:
+            self.dw_conv = nn.Conv2d(channels, channels, dw_kernel_size, padding=dw_kernel_size // 2, groups=channels)
+        self.offset_mask = nn.Linear(channels, (group * 27 + 7) // 8 * 8)
+        self.value_proj = nn.Linear(channels, channels)
+        self.output_proj = nn.Linear(channels, channels, bias=output_bias)
+        self._reset_parameters()
+
+    def _reset_parameters(self):
+        nn.init.zeros_(self.offset_mask.weight)
+        nn.init.zeros_(self.offset_mask.bias)
+        for layer in (self.value_proj, self.output_proj):
+            nn.init.xavier_uniform_(layer.weight)
+            if layer.bias is not None:
+                nn.init.zeros_(layer.bias)
+
+    def forward(self, x, shape):
+        return deform_sample(self, x, shape)
+
+
+def deform_sample(layer, x, shape):
+    """Use a unit depthwise kernel so each group shares its nine learned sampling weights."""
+    b, _, c = x.shape
+    h, w = shape
+    features = x
+    if getattr(layer, "dw_conv", None) is not None:
+        features = layer.dw_conv(x.transpose(1, 2).reshape(b, c, h, w)).flatten(2).transpose(1, 2)
+    params = layer.offset_mask(features)[..., :27 * layer.group]
+    offsets, mask = params.split((18 * layer.group, 9 * layer.group), dim=-1)
+    # torchvision consumes y,x pairs instead of x,y.
+    offsets = offsets.reshape(b, h, w, -1, 2).flip(-1).flatten(3).permute(0, 3, 1, 2)
+    mask = mask.transpose(1, 2).reshape(b, -1, h, w)
+    values = layer.value_proj(x).transpose(1, 2).reshape(b, c, h, w)
+    kernel = values.new_ones(c, 1, 3, 3)
+    y = deform_conv2d(values, offsets * layer.offset_scale, kernel, padding=1, mask=mask)
+    return layer.output_proj(y.flatten(2).transpose(1, 2))
 
 
 class to_channels_first(nn.Module):
@@ -432,20 +465,11 @@ class InternImageLayer(nn.Module):
     def forward(self, x, shape):
 
         def _inner_forward(x, shape):
-            # ==========================================================
-            # ========== START: Code Modification ======================
-            # ==========================================================
             def dcn_call(tensor, shape):
-                """
-                Helper function to safely call DCNv4.
-                If the input tensor is on the CPU, it returns the tensor as is,
-                effectively bypassing the DCNv4 operation which lacks a CPU implementation.
-                This is crucial for CPU-based model initialization or analysis.
-                """
-                if tensor.device.type == 'cpu':
-                    return tensor
+                if not tensor.is_cuda and NativeDCNv4 is not None:
+                    return deform_sample(self.dcn, tensor, shape)
                 return self.dcn(tensor, shape)
-            
+
             if not self.layer_scale:
                 if self.post_norm:
                     x = x + self.drop_path(self.norm1(dcn_call(x, shape)))
@@ -464,9 +488,6 @@ class InternImageLayer(nn.Module):
             else:
                 x = x + self.drop_path(self.gamma1 * dcn_call(self.norm1(x), shape))
                 x = x + self.drop_path(self.gamma2 * self.mlp(self.norm2(x), shape))
-            # ==========================================================
-            # ========== END: Code Modification ========================
-            # ==========================================================
             return x
 
         if self.with_cp and x.requires_grad:
@@ -667,7 +688,7 @@ class FlashInternImage(nn.Module):
                 i == 2) else None # for InternImage-H/G
 
             level = InternImageBlock(
-                core_op=getattr(DCNv4, core_op),
+                core_op=NativeDCNv4 or TorchDCNv4,
                 channels=int(channels * 2**i),
                 depth=depths[i],
                 groups=groups[i],
@@ -729,24 +750,7 @@ class FlashInternImage(nn.Module):
         self.apply(self._init_weights)
         self.apply(self._init_deform_weights)
 
-        # --- Add width_list calculation ---
-        self.width_list = []
-        try:
-            # This dummy forward pass might fail on CPU if DCNv4 is the real,
-            # compiled version. The except block will handle it.
-            self.eval() 
-            dummy_input = torch.randn(1, 3, 224, 224)
-            with torch.no_grad():
-                 features = self.forward(dummy_input)
-            self.width_list = [f.size(1) for f in features]
-            self.train()
-        except Exception as e:
-            # Fallback for CPU-only environments or other errors during dummy pass
-            # print(f"Could not perform dummy forward pass for width_list: {e}")
-            fallback_dims = [self.channels * (2**i) for i in range(self.num_levels)]
-            # print(f"Setting width_list to fallback dimensions: {fallback_dims}")
-            self.width_list = fallback_dims
-            self.train()
+        self.width_list = [channels * 2**i for i in range(self.num_levels)]
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -758,7 +762,7 @@ class FlashInternImage(nn.Module):
             nn.init.constant_(m.weight, 1.0)
 
     def _init_deform_weights(self, m):
-        if isinstance(m, getattr(DCNv4, self.core_op)):
+        if isinstance(m, NativeDCNv4 or TorchDCNv4):
             m._reset_parameters()
 
     @torch.jit.ignore

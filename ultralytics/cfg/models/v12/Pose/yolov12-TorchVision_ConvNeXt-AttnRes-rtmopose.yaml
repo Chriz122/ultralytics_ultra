@@ -16,27 +16,27 @@ scales: # model compound scaling constants, i.e. 'model=yolov12n.yaml' will call
 # YOLO12n backbone
 backbone:
   # [from, repeats, module, args]
-  - [-1, 1, TorchVision, [768, convnext_small, DEFAULT, True, 5, True]]    #  0
+  - [-1, 1, TorchVision, [768, convnext_small, DEFAULT, True, 2, True]]    #  0
   - [0, 1, Index, [192, 4]]  # (1, 192, 80, 80) - 1
-  - [-1, 1, torchvision.ops.Permute, [[0, 3, 1, 2]]]               #  (1, 192, 80, 80) - 2
+  - [-1, 1, nn.Identity, []]               #  (1, 192, 80, 80) - 2
   - [0, 1, Index, [384, 6]]  # (1, 384, 40, 40) - 3
-  - [-1, 1, torchvision.ops.Permute, [[0, 3, 1, 2]]]               #  (1, 384, 40, 40) - 4
+  - [-1, 1, nn.Identity, []]               #  (1, 384, 40, 40) - 4
   - [0, 1, Index, [768, 8]]  # (1, 768, 20, 20) - 5
-  - [-1, 1, torchvision.ops.Permute, [[0, 3, 1, 2]]]               #  (1, 768, 20, 20) - 6
+  - [-1, 1, nn.Identity, []]               #  (1, 768, 20, 20) - 6
 
 # YOLO12n head
 head:
   - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
   - [[-1, 4], 1, Concat, [1]] # cat backbone P4
-  - [-1, 2, A2C2f_AttnRes, [384, False, -1]] # 11
+  - [-1, 2, A2C2f_AttnRes, [512, False, -1]] # 11
 
   - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
   - [[-1, 2], 1, Concat, [1]] # cat backbone P3
-  - [-1, 2, A2C2f_AttnRes, [192, False, -1]] # 14
+  - [-1, 2, A2C2f_AttnRes, [256, False, -1]] # 14
 
   - [-1, 1, Conv, [192, 3, 2]]
   - [[-1, -5], 1, Concat, [1]] # cat head P4
-  - [-1, 2, A2C2f_AttnRes, [384, False, -1]] # 17
+  - [-1, 2, A2C2f_AttnRes, [512, False, -1]] # 17
 
   - [-1, 1, Conv, [384, 3, 2]]
   - [[-1, -11], 1, Concat, [1]] # cat head P5

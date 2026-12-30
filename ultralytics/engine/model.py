@@ -249,6 +249,8 @@ class Model(torch.nn.Module):
         self.cfg = cfg
         self.task = task or guess_model_task(cfg_dict)
         self.model = (model or self._smart_load("model"))(cfg_dict, verbose=verbose and RANK == -1)  # build model
+        if "fixed_size" in cfg_dict:
+            self.overrides.update(imgsz=cfg_dict["fixed_size"], rect=False)
         self.overrides["model"] = self.cfg
         self.overrides["task"] = self.task
 
@@ -613,7 +615,7 @@ class Model(torch.nn.Module):
             >>> results = model.val(data="coco8.yaml", imgsz=640)
             >>> print(results.box.map)  # Print mAP50-95
         """
-        custom = {"rect": True}  # method defaults
+        custom = {"rect": self.overrides.get("rect", True)}  # method defaults
         args = {**self.overrides, **custom, **kwargs, "mode": "val"}  # highest priority args on the right
 
         validator = (validator or self._smart_load("validator"))(args=args, _callbacks=self.callbacks)

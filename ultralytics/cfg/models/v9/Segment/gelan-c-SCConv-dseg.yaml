@@ -14,10 +14,10 @@ anchors: 3
 backbone:
   [
    # conv down
-   [-1, 1, SCConv, [64, 2]],  # 0-P1/2
+   [-1, 1, SelfCalibratedConv, [64, 2]],  # 0-P1/2
 
    # conv down
-   [-1, 1, SCConv, [128, 2]],  # 1-P2/4
+   [-1, 1, SelfCalibratedConv, [128, 2]],  # 1-P2/4
 
    # elan-1 block
    [-1, 1, RepNCSPELAN4, [256, 128, 64, 1]],  # 2
@@ -80,5 +80,5 @@ head:
    [-1, 1, Conv, [256, 3, 1]], # 24
 
    # segment
-   [[15, 18, 21, 24], 1, DSegment, [nc, 32, 256]],  # Segment(P3, P4, P5)
+   [[15, 18, 21, 24], 1, Segment, [nc, 32, 256]],  # Segment(P3, P4, P5)
   ]

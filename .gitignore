@@ -9,6 +9,7 @@ __pycache__/
 
 # 虛擬環境
 venv/
+.venv/
 .env/
 
 # 日誌文件
@@ -16,3 +17,9 @@ venv/
 
 # 編譯文件
 *.so
+
+.check/
+build/
+dist/
+*.egg-info/
+/models.jsonl

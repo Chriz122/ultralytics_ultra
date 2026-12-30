@@ -5,6 +5,7 @@ from __future__ import division
 import warnings
 import torch
 import torch.nn as nn
+from torch.nn.init import constant_, xavier_uniform_
 import torch.nn.functional as F
 from torch.autograd import Function
 from torch.autograd.function import once_differentiable
@@ -13,10 +14,8 @@ from torch.cuda.amp import custom_bwd, custom_fwd
 # 嘗試導入 DSCN，如果失敗則忽略，以便在沒有自訂 CUDA 核心的環境中運行
 try:
     import DSCN
-    from torch.nn.init import xavier_uniform_, constant_
 except ImportError:
     DSCN = None
-    print("Warning: Failed to import DSCN. DSCN custom ops will not be available.")
 
 
 from functools import partial
@@ -192,6 +191,28 @@ class CenterFeatureScaleModule(nn.Module):
                                         bias=center_feature_scale_proj_bias).sigmoid()
         return center_feature_scale
 
+def _strip_sample(x, offset, layer, horizontal):
+    """Portable grouped strip sampling for systems without the DSCN extension."""
+    from torchvision.ops import deform_conv2d
+
+    k = layer.kernel_size
+    if layer.remove_center:
+        offset = offset.unflatten(-1, (layer.group, k - 1))
+        left, right = offset.chunk(2, -1)
+        offset = torch.cat((left, torch.zeros_like(left[..., :1]), right), -1).flatten(-2)
+    delta = offset * layer.offset_scale
+    zeros = torch.zeros_like(delta)
+    pair = (zeros, delta) if horizontal else (delta, zeros)
+    offsets = torch.stack(pair, -1).flatten(-2).permute(0, 3, 1, 2)
+    kernel = (1, k) if horizontal else (k, 1)
+    padding = (0, layer.pad) if horizontal else (layer.pad, 0)
+    weight = x.new_ones(x.shape[-1], 1, *kernel)
+    if layer.remove_center:
+        weight.flatten(2)[..., k // 2] = 0
+    y = deform_conv2d(x.permute(0, 3, 1, 2), offsets, weight, padding=padding, dilation=layer.dilation)
+    return y.permute(0, 2, 3, 1) / (k - layer.remove_center)
+
+
 class DSCNX(nn.Module):
     def __init__(
         self,
@@ -270,13 +291,8 @@ class DSCNX(nn.Module):
         """
         x = self.input_proj(input)
         
-        # === 修改開始 ===
-        # 檢查輸入是否在 CUDA 上，並且 DSCN 模組是否可用
-        # 這允許模型在 CPU 上進行初始化（例如YOLO框架計算stride），而在 GPU 上進行實際運算
+        offset = self.offset(self.dw_conv(off_x))
         if input.is_cuda and DSCN is not None:
-            x1 = self.dw_conv(off_x)
-            offset = self.offset(x1)
-            
             x = DSCNFunction.apply(
                 x, offset,
                 1, self.kernel_size,
@@ -287,9 +303,8 @@ class DSCNX(nn.Module):
                 self.offset_scale,
                 256,
                 self.remove_center, True)
-        # 如果在 CPU 上，則跳過自定義操作。這對於 stride=1 的情況是安全的，
-        # 因為它不會改變特徵圖的形狀。
-        # === 修改結束 ===
+        else:
+            x = _strip_sample(x, offset, self, horizontal=True)
         return x
     
 class DSCNY(nn.Module):
@@ -368,13 +383,8 @@ class DSCNY(nn.Module):
         """
         x = input
         
-        # === 修改開始 ===
-        # 檢查輸入是否在 CUDA 上，並且 DSCN 模組是否可用
-        # 這允許模型在 CPU 上進行初始化（例如YOLO框架計算stride），而在 GPU 上進行實際運算
+        offset = self.offset(self.dw_conv(off_x))
         if input.is_cuda and DSCN is not None:
-            x1 = self.dw_conv(off_x)
-            offset = self.offset(x1)
-            
             x = DSCNFunction.apply(
                 x, offset,
                 self.kernel_size, 1,
@@ -385,10 +395,8 @@ class DSCNY(nn.Module):
                 self.offset_scale,
                 256,
                 self.remove_center, False)
-        # 如果在 CPU 上，則跳過自定義操作。這對於 stride=1 的情況是安全的，
-        # 因為它不會改變特徵圖的形狀。
-        # === 修改結束 ===
-        
+        else:
+            x = _strip_sample(x, offset, self, horizontal=False)
         return x
 
 
@@ -586,37 +594,8 @@ class DSAN(nn.Module):
 
         self.apply(self._init_weights)
         
-        # --- width_list 計算 ---
-        # 由於 forward 函數已被修改為兼容 CPU，此處的虛擬運算現在更加健壯。
-        self.width_list = []
-        if torch.cuda.is_available() and DSCN is not None:
-            try:
-                device = torch.device("cuda")
-                original_device = next(self.parameters()).device
-                
-                self.to(device)
-                self.eval()
-                
-                dummy_input = torch.randn(1, in_chans, img_size, img_size, device=device)
-                
-                with torch.no_grad():
-                    features = self.forward(dummy_input)
-                
-                self.width_list = [f.size(1) for f in features]
-                
-                self.to(original_device)
-                self.train()
-                torch.cuda.empty_cache()
-
-            except Exception as e:
-                print(f"Error during dummy forward pass for width_list calculation: {e}")
-                print("Setting width_list to embed_dims as fallback.")
-                self.width_list = embed_dims
-                self.train()
-        else:
-            print("Warning: CUDA not available or DSCN module not found. "
-                  "Falling back to `embed_dims` for `width_list`. This may be inaccurate.")
-            self.width_list = embed_dims
+        # Each stage returns its embedding width, regardless of the sampling backend.
+        self.width_list = list(embed_dims)
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):

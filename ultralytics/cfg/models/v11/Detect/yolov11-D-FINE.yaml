@@ -4,7 +4,7 @@
 # Parameters
 nc: 80 # number of classes
 reg_max: 32 # DFL bins
-dfine: True # whether to use DEIM end-to-end mode
+dfine: True
 end2end: True # whether to use end-to-end mode
 scales: # model compound scaling constants, i.e. 'model=yolo11n.yaml' will call yolo11.yaml with scale 'n'
   # [depth, width, max_channels]
@@ -47,4 +47,8 @@ head:
   - [[-1, 10], 1, Concat, [1]] # cat head P5
   - [-1, 2, C3k2, [1024, True]] # 22 (P5/32-large)
 
-  - [[16, 19, 22], 1, DFINEDetect, [nc]] # Detect(P3, P4, P5)
+  # Project P3, P4 and P5 to the common decoder width.
+  - [16, 1, Conv, [256, 1, 1]]
+  - [19, 1, Conv, [256, 1, 1]]
+  - [22, 1, Conv, [256, 1, 1]]
+  - [[23, 24, 25], 1, RTDETRv4DetectDecoder, [nc, 300, 100, 6, 1024, 4.0]]

@@ -538,7 +538,16 @@ class v8DetectionLoss:
         target_scores_sum = max(target_scores.sum(), 1)
 
         # Cls loss with optional class weighting
-        bce_loss = self.bce(pred_scores, target_scores.to(dtype))  # (bs, num_anchors, nc)
+        if getattr(self, "deim", False):
+            # Adapt DEIM match-aware classification to the assigned RTMO anchors.
+            positive = target_scores > 0
+            iou = bbox_iou(pred_bboxes.detach() * stride_tensor, target_bboxes, xywh=False).clamp(0, 1)
+            weight = torch.where(positive, 1.0, pred_scores.detach().sigmoid().square())
+            bce_loss = F.binary_cross_entropy_with_logits(
+                pred_scores, (positive * iou.square()).to(dtype), weight=weight, reduction="none"
+            )
+        else:
+            bce_loss = self.bce(pred_scores, target_scores.to(dtype))
         if self.class_weights is not None:
             bce_loss *= self.class_weights
         loss[1] = bce_loss.sum() / target_scores_sum  # BCE
@@ -1077,6 +1086,7 @@ class RTMOPoseLoss(v8DetectionLoss):
     def __init__(self, model: torch.nn.Module, tal_topk: int = 10, tal_topk2: int = 10):  # model must be de-paralleled
         """Initialize v8PoseLoss with model parameters and keypoint-specific loss functions."""
         super().__init__(model, tal_topk, tal_topk2)
+        self.deim = model.yaml.get("deim", False)
         self.model = model
         self.current_epoch = 0 
         self.kpt_shape = model.model[-1].kpt_shape

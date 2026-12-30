@@ -64,5 +64,4 @@ head:
   - [[-1, 30], 1, Concat, [1]] # cat head P5
   - [-1, 1, FasterRepNCSPELAN4, [128, 128, 64, 3]] # 42 (P5/32-large)
 
-  - [[36, 39, 42], 1, DDetect, [nc]] # Detect(P3, P4, P5)
-
+  - [[36, 39, 42], 1, Detect, [nc]] # Detect(P3, P4, P5)
